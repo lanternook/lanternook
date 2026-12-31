@@ -1,0 +1,64 @@
+name: Build unsigned iOS IPA
+
+on:
+  push:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive (unsigned)
+        run: |
+          set -euo pipefail
+          rm -rf build/FourD4Y.xcarchive build/Payload build/FourD4Y-unsigned.ipa
+          xcodebuild archive \
+            -project FourD4Y.xcodeproj \
+            -scheme FourD4Y \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/FourD4Y.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Payload IPA
+        run: |
+          set -euo pipefail
+          APP="build/FourD4Y.xcarchive/Products/Applications/FourD4Y.app"
+          test -d "$APP"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          (cd build && zip -qry FourD4Y-unsigned.ipa Payload)
+          rm -rf build/Payload
+          ls -lh build/FourD4Y-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FourD4Y-unsigned-ipa
+          path: build/FourD4Y-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
