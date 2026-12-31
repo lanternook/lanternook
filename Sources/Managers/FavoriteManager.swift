@@ -62,8 +62,9 @@ final class FavoriteManager {
         var hasMore = true
         while hasMore && page <= 20 {
             let result = try await NetworkManager.shared.fetchFavoritesPage(page: page)
-            for item in result.items where !seenTids.contains(item.tid) {
-                seenTids.insert(item.tid)
+            for item in result.items {
+                guard let tid = item.tid, !seenTids.contains(tid) else { continue }
+                seenTids.insert(tid)
                 collected.append(item)
             }
             hasMore = result.hasMore
@@ -71,9 +72,10 @@ final class FavoriteManager {
         }
 
         let now = Date()
-        let list: [FavoriteThread] = collected.enumerated().map { index, item in
+        let list: [FavoriteThread] = collected.enumerated().compactMap { index, item in
+            guard let tid = item.tid else { return nil }
             let thread = ForumThread(
-                tid: item.tid,
+                tid: tid,
                 title: item.title,
                 author: "",
                 authorUid: 0,
