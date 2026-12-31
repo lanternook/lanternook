@@ -361,8 +361,12 @@ class PostCell: UITableViewCell {
         titleLabel.text = nil
     }
 
-    func configure(with post: ForumPost, reply: ThreadReplyInfo? = nil) {
+    func configure(with post: ForumPost, reply: ThreadReplyInfo? = nil, replyCount: Int = 0, highlighted: Bool = false) {
         applyReplyStyle(reply)
+
+        if highlighted {
+            containerView.backgroundColor = Theme.primary.withAlphaComponent(0.16)
+        }
 
         authorNameLabel.text = post.author
         dateLabel.text = post.postDate
@@ -406,9 +410,10 @@ class PostCell: UITableViewCell {
         // Hide pinned badge by default
         pinnedBadge.isHidden = true
 
-        // Stats
-        replyLabel.text = "\(post.floorNumber)"
-        viewLabel.text = "\(post.viewCount)"
+        // Stats：左下角仅在有回复时显示「回复数」（挂在本楼下的回复总数），帖子页没有单楼浏览量，不再显示眼睛+0
+        replyLabel.text = "\(replyCount)"
+        replyCountView.isHidden = replyCount <= 0
+        viewCountView.isHidden = true
 
         // Store post for reply action
         currentPost = post
@@ -445,7 +450,8 @@ class PostCell: UITableViewCell {
         titleLabel.isHidden = false
 
         replyLabel.text = "\(thread.replyCount)"
-        viewLabel.text = "\(thread.viewCount)"
+        replyCountView.isHidden = thread.replyCount <= 0
+        viewCountView.isHidden = true
 
         avatarView.image = UIImage(systemName: "person.circle.fill")
         pinnedBadge.isHidden = true

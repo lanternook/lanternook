@@ -855,7 +855,15 @@ class ForumHTMLParser {
 
         // Extract content - use html() to preserve line breaks
         var content = ""
+        var blocks: [ContentBlock]? = nil
         if let summaryEl = try? item.select(".summary").first() {
+            let parsedBlocks = ThreadDetailParser.parseContentBlocks(
+                postMessageEl: summaryEl,
+                forumBaseUrl: "https://www.4d4y.com/forum/"
+            )
+            if !parsedBlocks.isEmpty {
+                blocks = parsedBlocks
+            }
             // Get HTML and convert <br> to newlines
             let htmlContent = try summaryEl.html()
             content = htmlContent.replacingOccurrences(of: "<br>", with: "\n")
@@ -874,6 +882,7 @@ class ForumHTMLParser {
             authorAvatar: authorAvatar,
             postDate: postDate,
             content: content,
+            blocks: blocks,
             isSelf: isSelf
         )
     }

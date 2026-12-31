@@ -82,10 +82,11 @@ enum ExtraListParser {
                     } else if href.contains("viewthread.php") {
                         if title.isEmpty { title = text }
                         if tid == nil { tid = intParam(href, "tid") }
+                        if pid == nil { pid = intParam(href, "pid") }
                     } else if href.contains("redirect.php") {
                         if let ptid = intParam(href, "ptid") { tid = ptid }
                         if let t = intParam(href, "tid"), tid == nil { tid = t }
-                        if let p = intParam(href, "pid") { pid = p }
+                        if let p = intParam(href, "pid"), pid == nil { pid = p }
                         if title.isEmpty, !text.isEmpty { title = text }
                     }
                 }
@@ -233,5 +234,50 @@ enum ExtraListParser {
         }
         if let old = pending { items.append(old) }
         return MyContentPage(items: items, hasMore: page < maxP)
+    }
+
+    // MARK: - 我的收藏 my.php?item=favorites&type=thread
+
+    /// 解析论坛「我的收藏」主题列表（与 NG SimpleListParser.parseFavorites 对应）。
+    static func parseMyFavorites(_ html: String, page: Int) -> MyContentPage {
+        guard let doc = try? SwiftSoup.parse(html) else { return MyContentPage(items: [], hasMore: false) }
+        let maxP = maxPage(in: doc)
+        var items: [MyContentItem] = []
+        if let rows = try? doc.select("table.datatable tr") {
+            for row in rows {
+                guard let th = first(row, "th") else { continue }
+                guard let link = first(th, "a") else { continue }
+                let href = attr(link, "href")
+                guard href.contains("viewthread.php") else { continue }
+                guard let tid = intParam(href, "tid") else { continue }
+                let title = clean(string(link))
+                var time = ""
+                if let lastpost = first(row, "td.lastpost") {
+                    if let em = first(lastpost, "em") {
+                        time = string(em)
+                    }
+                    if time.isEmpty { time = string(lastpost) }
+                }
+                let forum = string(first(row, "td.forum"))
+                items.append(MyContentItem(
+                    tid: tid,
+                    pid: nil,
+                    title: title.isEmpty ? "帖子 \(tid)" : title,
+                    replyText: nil,
+                    time: time,
+                    forumName: forum.isEmpty ? nil : forum
+                ))
+            }
+        }
+        return MyContentPage(items: items, hasMore: page < maxP)
+    }
+
+    /// 解析 my.php?item=favorites&action=add/remove&inajax=1 返回的 XML/HTML 提示文案。
+    static func parseFavoriteActionMessage(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "<![CDATA[", with: "")
+            .replacingOccurrences(of: "]]>", with: "")
+        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        return clean(text)
     }
 }

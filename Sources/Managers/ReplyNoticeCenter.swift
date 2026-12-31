@@ -128,7 +128,7 @@ final class ReplyNoticeCenter {
     private func openThread(for item: PostNoticeItem) {
         guard let tid = item.tid, tid > 0 else { return }
         let thread = makeMinimalThread(tid: tid, title: item.title, author: item.author, time: item.time)
-        let detailVC = ThreadDetailViewController(thread: thread)
+        let detailVC = ThreadDetailViewController(thread: thread, initialPage: 1, targetPid: item.pid)
         guard let top = UIApplication.shared.topMostViewController() else { return }
         if let nav = top.navigationController {
             nav.pushViewController(detailVC, animated: true)

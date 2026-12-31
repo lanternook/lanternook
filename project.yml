@@ -43,6 +43,7 @@ targets:
     sources:
       - Sources
       - path: Resources/Assets.xcassets
+      - path: Resources/Emojis
       - path: Resources/LaunchScreen.storyboard
     # 不要用 `info:` —— 那会让 XcodeGen 每次生成时覆盖重写 Resources/Info.plist，
     # 把 CFBundleDisplayName / URL Scheme / ATS / Scene 配置等全部冲掉。

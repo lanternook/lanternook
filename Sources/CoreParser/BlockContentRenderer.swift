@@ -198,9 +198,10 @@ final class BlockContentRenderer {
                 result.append(NSAttributedString(string: email, attributes: attrs))
 
             case .emoji(let normalizedKey, let rawSrc):
-                var attrs = baseAttributes(style)
-                attrs[.font] = style.font
-                result.append(NSAttributedString(string: emojiText(key: normalizedKey, rawSrc: rawSrc), attributes: attrs))
+                let emoji = EmojiManager.attributedEmoji(key: normalizedKey, rawSrc: rawSrc, font: style.font)
+                if emoji.length > 0 {
+                    result.append(emoji)
+                }
 
             case .smallImage(let key, _):
                 var attrs = baseAttributes(style)

@@ -1201,6 +1201,7 @@ class NetworkManager {
         let urlString = "https://www.4d4y.com/forum/" + path
         guard let url = URL(string: urlString) else { throw NetworkError.invalidURL }
         var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue(referer, forHTTPHeaderField: "Referer")
@@ -1220,6 +1221,61 @@ class NetworkManager {
     func fetchMyContentHTML(item: String, page: Int) async throws -> String {
         let safePage = max(1, page)
         return try await fetchRawHTML(path: "my.php?item=\(item)&page=\(safePage)")
+    }
+
+    // MARK: - 论坛收藏同步 / 定位楼层
+
+    /// 拉取论坛「我的收藏」主题列表的一页。
+    func fetchFavoritesPage(page: Int) async throws -> MyContentPage {
+        let safePage = max(1, page)
+        let html = try await fetchRawHTML(path: "my.php?item=favorites&type=thread&page=\(safePage)")
+        if html.contains("logging.php?action=login") || html.contains("name=\"username\"") {
+            throw NetworkError.loginFailed("请先登录后再同步收藏")
+        }
+        return ExtraListParser.parseMyFavorites(html, page: safePage)
+    }
+
+    /// 添加/取消收藏（Discuz AJAX 接口），返回服务端提示文案；明确失败时抛错。
+    func favoriteAction(tid: Int, add: Bool) async throws -> String {
+        let action = add ? "add" : "remove"
+        let path = "my.php?item=favorites&action=\(action)&inajax=1&ajaxtarget=favorite_msg&tid=\(tid)"
+        let html = try await fetchRawHTML(path: path, referer: "https://www.4d4y.com/forum/viewthread.php?tid=\(tid)")
+        if html.contains("logging.php?action=login") {
+            throw NetworkError.loginFailed("请先登录后再收藏")
+        }
+        let message = ExtraListParser.parseFavoriteActionMessage(html)
+        let alreadyAdded = add && (message.contains("已经收藏") || message.contains("已收藏"))
+        let alreadyRemoved = !add && (message.contains("没有收藏") || message.contains("未收藏") || message.contains("取消收藏成功"))
+        if alreadyAdded || alreadyRemoved {
+            return message
+        }
+        let isFailure = message.contains("失败") || message.contains("错误") || message.contains("无权")
+            || message.contains("请先登录") || message.contains("不能") || message.contains("没有找到")
+            || html.contains("onerror")
+        if isFailure {
+            throw NetworkError.postFailed(message.isEmpty ? "收藏操作失败" : message)
+        }
+        return message.isEmpty ? (add ? "收藏成功" : "已取消收藏") : message
+    }
+
+    /// 按 pid 定位所在页并加载帖子详情（通过 redirect.php?goto=findpost 跟随 302 到目标页）。
+    func fetchThreadDetailByPid(pid: Int, tid: Int) async throws -> ThreadDetail {
+        let path = "redirect.php?goto=findpost&pid=\(pid)&ptid=\(tid)"
+        let html = try await fetchRawHTML(path: path, referer: "https://www.4d4y.com/forum/viewthread.php?tid=\(tid)")
+        if let detail = Self.parseThreadDetailWithCoreParser(html: html, tid: tid) {
+            return detail
+        }
+        throw NetworkError.parsingFailed("未能定位到该回复楼层")
+    }
+
+    /// 直接跳到帖子最新回复（通过 redirect.php?goto=lastpost 跟随到最后一页）。
+    func fetchThreadLastPost(tid: Int) async throws -> ThreadDetail {
+        let path = "redirect.php?goto=lastpost&from=fastpost&tid=\(tid)"
+        let html = try await fetchRawHTML(path: path, referer: "https://www.4d4y.com/forum/viewthread.php?tid=\(tid)")
+        if let detail = Self.parseThreadDetailWithCoreParser(html: html, tid: tid) {
+            return detail
+        }
+        throw NetworkError.parsingFailed("未能加载最新回复")
     }
 
     // MARK: - User Profile

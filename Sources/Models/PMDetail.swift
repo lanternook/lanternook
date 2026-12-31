@@ -17,5 +17,7 @@ struct PMMessage: Identifiable {
     let authorAvatar: String?
     let postDate: String
     let content: String
+    /// 富内容块（用于渲染私信里的论坛表情图片、链接、换行等）；旧解析结果为空时退回纯文本
+    var blocks: [ContentBlock]? = nil
     let isSelf: Bool
 }

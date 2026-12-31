@@ -8,7 +8,21 @@ class PMDetailViewController: UIViewController {
 
     private let tableView = UITableView()
     private let replyBar = UIView()
+    private let emojiButton = UIButton(type: .system)
     private let replyTextView = UITextView()
+    private lazy var emojiPicker: EmojiPickerView = {
+        let picker = EmojiPickerView(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 264))
+        picker.onSelect = { [weak self] code in
+            guard let self = self else { return }
+            self.replyTextView.insertText(code)
+            self.textViewDidChange(self.replyTextView)
+        }
+        picker.onKeyboard = { [weak self] in
+            self?.switchToSystemKeyboard()
+        }
+        return picker
+    }()
+    private var isEmojiInputMode = false
     private var sendBarButton: UIBarButtonItem?
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private var replyBarBottom: NSLayoutConstraint?
@@ -64,8 +78,15 @@ class PMDetailViewController: UIViewController {
         replyTextView.delegate = self
         replyBar.addSubview(replyTextView)
 
+        emojiButton.setImage(UIImage(systemName: "face.smiling", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)), for: .normal)
+        emojiButton.tintColor = Theme.secondaryText
+        emojiButton.accessibilityLabel = "表情"
+        emojiButton.addTarget(self, action: #selector(emojiButtonTapped), for: .touchUpInside)
+        replyBar.addSubview(emojiButton)
+
         replyBar.translatesAutoresizingMaskIntoConstraints = false
         replyTextView.translatesAutoresizingMaskIntoConstraints = false
+        emojiButton.translatesAutoresizingMaskIntoConstraints = false
 
         let bottom = replyBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -view.safeAreaInsets.bottom)
         replyBarBottom = bottom
@@ -76,7 +97,12 @@ class PMDetailViewController: UIViewController {
             bottom,
             replyBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
 
-            replyTextView.leadingAnchor.constraint(equalTo: replyBar.leadingAnchor, constant: 12),
+            emojiButton.leadingAnchor.constraint(equalTo: replyBar.leadingAnchor, constant: 8),
+            emojiButton.centerYAnchor.constraint(equalTo: replyBar.centerYAnchor),
+            emojiButton.widthAnchor.constraint(equalToConstant: 36),
+            emojiButton.heightAnchor.constraint(equalToConstant: 36),
+
+            replyTextView.leadingAnchor.constraint(equalTo: emojiButton.trailingAnchor, constant: 4),
             replyTextView.topAnchor.constraint(equalTo: replyBar.topAnchor, constant: 8),
             replyTextView.bottomAnchor.constraint(equalTo: replyBar.bottomAnchor, constant: -8),
             replyTextView.trailingAnchor.constraint(equalTo: replyBar.trailingAnchor, constant: -12),
@@ -85,6 +111,42 @@ class PMDetailViewController: UIViewController {
         ])
 
         setupSendButton()
+    }
+
+    // MARK: - Emoji Input
+
+    @objc private func emojiButtonTapped() {
+        if isEmojiInputMode {
+            switchToSystemKeyboard()
+        } else {
+            showEmojiPicker()
+        }
+    }
+
+    private func showEmojiPicker() {
+        isEmojiInputMode = true
+        replyTextView.inputView = emojiPicker
+        replyTextView.reloadInputViews()
+        if !replyTextView.isFirstResponder {
+            replyTextView.becomeFirstResponder()
+        }
+        updateEmojiButtonAppearance()
+    }
+
+    private func switchToSystemKeyboard() {
+        isEmojiInputMode = false
+        replyTextView.inputView = nil
+        replyTextView.reloadInputViews()
+        if !replyTextView.isFirstResponder {
+            replyTextView.becomeFirstResponder()
+        }
+        updateEmojiButtonAppearance()
+    }
+
+    private func updateEmojiButtonAppearance() {
+        emojiButton.tintColor = isEmojiInputMode ? Theme.primary : Theme.secondaryText
+        emojiButton.backgroundColor = isEmojiInputMode ? Theme.primary.withAlphaComponent(0.12) : .clear
+        emojiButton.layer.cornerRadius = 8
     }
 
     /// 发送按钮放右上角导航栏：键盘弹出时始终可见，不会被输入法遮住。
@@ -359,7 +421,20 @@ class PMMessageCell: UITableViewCell {
 
         authorLabel.text = message.author
         dateLabel.text = message.postDate
-        contentLabel.text = message.content
+        if let blocks = message.blocks, !blocks.isEmpty {
+            var style = BlockContentRenderer.Style()
+            style.font = .systemFont(ofSize: 14)
+            style.lineSpacing = 3
+            style.textColor = Theme.foreground
+            style.secondaryTextColor = Theme.secondaryText
+            style.linkColor = Theme.primary
+            style.codeFont = .monospacedSystemFont(ofSize: 13, weight: .regular)
+            style.codeBackground = Theme.muted
+            contentLabel.attributedText = BlockContentRenderer.render(blocks, style: style)
+        } else {
+            contentLabel.attributedText = nil
+            contentLabel.text = message.content
+        }
 
         if let avatarURL = message.authorAvatar, !avatarURL.isEmpty {
             if avatarURL.hasPrefix("http") {

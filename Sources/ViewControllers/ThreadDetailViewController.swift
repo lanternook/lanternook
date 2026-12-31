@@ -5,6 +5,8 @@ class ThreadDetailViewController: UIViewController {
     private let thread: ForumThread
     /// 从列表「N页」直接进入时指定的起始页
     private let initialPage: Int
+    /// 从帖子消息/我的回复进入时要定位并高亮的目标楼层 pid
+    private let targetPid: Int?
     private let tableView = UITableView(frame: .zero, style: .plain)
     private var posts: [ForumPost] = []
     /// 树形展示顺序：回复楼层挂到被回复的楼层下面（见 ThreadDisplayBuilder）
@@ -18,6 +20,11 @@ class ThreadDetailViewController: UIViewController {
     private var heightCache: [Int: CGFloat] = [:]
     /// 回复成功后待定位的新楼层 pid：加载完成后滚动到该楼层，不在当前页则继续翻到新回复所在页
     private var pendingScrollPid: Int?
+    /// 定位成功后需要高亮的目标楼层 pid（从帖子消息/我的回复跳转时设置）
+    private var pendingHighlightPid: Int?
+    /// 当前正在高亮的楼层 pid（短暂高亮后自动清除）
+    private var highlightedPid: Int?
+    private let highlightDuration: TimeInterval = 3.0
 
     /// 每次发起加载自增，用来丢弃被新请求取代的旧响应（跳页/刷新/上拉加载并发时防串页）
     private var loadGeneration = 0
@@ -30,9 +37,14 @@ class ThreadDetailViewController: UIViewController {
     private let nextPageButton = UIButton(type: .system)
     private let pageSpinner = UIActivityIndicatorView(style: .medium)
 
-    init(thread: ForumThread, initialPage: Int = 1) {
+    init(thread: ForumThread, initialPage: Int = 1, targetPid: Int? = nil) {
         self.thread = thread
         self.initialPage = max(1, initialPage)
+        if let pid = targetPid, pid > 0 {
+            self.targetPid = pid
+        } else {
+            self.targetPid = nil
+        }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -43,8 +55,16 @@ class ThreadDetailViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         setupUI()
-        loadPage(initialPage, mode: .replace, scrollToTop: false)
+        if let pid = targetPid {
+            // 从帖子消息/我的回复点进来：直接通过 redirect.php?goto=findpost 定位到目标页并高亮该楼层
+            pendingScrollPid = pid
+            pendingHighlightPid = pid
+            loadPage(1, mode: .replace, scrollToTop: false, useCache: false, targetPid: pid)
+        } else {
+            loadPage(initialPage, mode: .replace, scrollToTop: false)
+        }
         loadFormhash()
+        refreshFavoriteStatus()
 
         // Mark thread as read
         ReadTracker.shared.markAsRead(tid: thread.tid)
@@ -58,6 +78,16 @@ class ThreadDetailViewController: UIViewController {
             name: ReadingSettings.didChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(favoriteChanged),
+            name: FavoriteManager.didChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func favoriteChanged() {
+        updateFavoriteButton()
     }
 
     @objc private func readingSettingsChanged() {
@@ -140,9 +170,20 @@ class ThreadDetailViewController: UIViewController {
         )
         favoriteButton?.tintColor = Theme.primary
 
+        // 快速跳到最新回复（服务端最后一页的最后一条回复）
+        let latestButton = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.down.to.line"),
+            style: .plain,
+            target: self,
+            action: #selector(jumpToLatestReply)
+        )
+        latestButton.tintColor = Theme.primary
+        latestButton.accessibilityLabel = "最新回复"
+
         // rightBarButtonItems 数组的第一个显示在最右侧
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(customView: replyButton),
+            latestButton,
             favoriteButton
         ].compactMap { $0 }
 
@@ -241,10 +282,40 @@ class ThreadDetailViewController: UIViewController {
         favoriteButton?.image = UIImage(systemName: favorited ? "star.fill" : "star")
     }
 
+    /// 打开帖子时同步服务端收藏状态，保证论坛里已有的收藏在 App 中也能正确显示
+    private func refreshFavoriteStatus() {
+        guard LoginManager.shared.isLoggedIn else { return }
+        Task { [weak self] in
+            _ = try? await FavoriteManager.shared.refreshFromServer()
+            await MainActor.run {
+                self?.updateFavoriteButton()
+            }
+        }
+    }
+
     @objc private func toggleFavorite() {
-        let nowFavorited = FavoriteManager.shared.toggle(thread)
-        updateFavoriteButton()
-        showToast(nowFavorited ? "已收藏" : "已取消收藏")
+        guard LoginManager.shared.isLoggedIn else {
+            showLoginAlert()
+            return
+        }
+        favoriteButton?.isEnabled = false
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let nowFavorited = try await FavoriteManager.shared.toggle(self.thread)
+                await MainActor.run {
+                    self.favoriteButton?.isEnabled = true
+                    self.updateFavoriteButton()
+                    self.showToast(nowFavorited ? "已收藏" : "已取消收藏")
+                }
+            } catch {
+                await MainActor.run {
+                    self.favoriteButton?.isEnabled = true
+                    self.updateFavoriteButton()
+                    self.showAlert(title: "收藏操作失败", message: error.localizedDescription)
+                }
+            }
+        }
     }
 
     private func showToast(_ message: String) {
@@ -279,7 +350,7 @@ class ThreadDetailViewController: UIViewController {
         case append
     }
 
-    private func loadPage(_ page: Int, mode: PageLoadMode, scrollToTop: Bool, useCache: Bool = true) {
+    private func loadPage(_ page: Int, mode: PageLoadMode, scrollToTop: Bool, useCache: Bool = true, targetPid: Int? = nil) {
         let targetPage = max(page, 1)
         loadGeneration += 1
         let generation = loadGeneration
@@ -290,12 +361,17 @@ class ThreadDetailViewController: UIViewController {
         }
         updatePagingBar()
 
-        print("[ThreadDetail] Loading tid=\(thread.tid) page=\(targetPage) mode=\(mode)")
+        print("[ThreadDetail] Loading tid=\(thread.tid) page=\(targetPage) mode=\(mode) targetPid=\(targetPid ?? 0)")
 
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let detail = try await NetworkManager.shared.fetchThreadDetail(tid: self.thread.tid, page: targetPage, useCache: useCache)
+                let detail: ThreadDetail
+                if let pid = targetPid {
+                    detail = try await NetworkManager.shared.fetchThreadDetailByPid(pid: pid, tid: self.thread.tid)
+                } else {
+                    detail = try await NetworkManager.shared.fetchThreadDetail(tid: self.thread.tid, page: targetPage, useCache: useCache)
+                }
                 await MainActor.run {
                     guard self.loadGeneration == generation else { return }
                     self.isLoading = false
@@ -304,7 +380,7 @@ class ThreadDetailViewController: UIViewController {
 
                     // 兜底解析器在部分页面读不到当前页码会返回 1，这里以请求页为准
                     var resolvedPage = detail.currentPage > 0 ? detail.currentPage : targetPage
-                    if targetPage > 1 && resolvedPage == 1 && detail.totalPages >= targetPage {
+                    if targetPid == nil && targetPage > 1 && resolvedPage == 1 && detail.totalPages >= targetPage {
                         resolvedPage = targetPage
                     }
                     self.currentPage = resolvedPage
@@ -338,6 +414,76 @@ class ThreadDetailViewController: UIViewController {
                     self.updatePagingBar()
                     self.showErrorAlert(message: error.localizedDescription)
                 }
+            }
+        }
+    }
+
+    /// 快速跳到最新回复：通过 redirect.php?goto=lastpost 拿到服务端最后一页并滚到最底，短暂高亮最后一条回复。
+    @objc private func jumpToLatestReply() {
+        guard !isLoading else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask?.cancel()
+        isLoading = true
+        loadingIndicator.startAnimating()
+        updatePagingBar()
+
+        loadTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let detail = try await NetworkManager.shared.fetchThreadLastPost(tid: self.thread.tid)
+                await MainActor.run {
+                    guard self.loadGeneration == generation else { return }
+                    self.isLoading = false
+                    self.loadingIndicator.stopAnimating()
+                    self.posts = detail.posts
+                    self.displayItems = ThreadDisplayBuilder.build(from: self.posts)
+                    self.currentPage = max(detail.currentPage, 1)
+                    self.totalPages = max(detail.totalPages, self.currentPage)
+                    self.heightCache.removeAll()
+                    self.pendingScrollPid = nil
+                    self.pendingHighlightPid = nil
+                    let lastPid = self.displayItems.last?.post.pid ?? 0
+                    if lastPid > 0 {
+                        self.highlightedPid = lastPid
+                    } else {
+                        self.highlightedPid = nil
+                    }
+                    self.tableView.reloadData()
+                    self.title = detail.title.isEmpty ? self.thread.displayTitle : detail.title
+                    self.updatePagingBar()
+                    if lastPid > 0 {
+                        self.scheduleClearHighlight(pid: lastPid)
+                    }
+                    self.scrollToBottomRow(animated: true)
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.loadGeneration == generation else { return }
+                    self.isLoading = false
+                    self.loadingIndicator.stopAnimating()
+                    self.updatePagingBar()
+                    self.showErrorAlert(message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func scrollToBottomRow(animated: Bool) {
+        guard !displayItems.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self, !self.displayItems.isEmpty else { return }
+            let lastRow = self.displayItems.count - 1
+            self.tableView.scrollToRow(at: IndexPath(row: lastRow, section: 0), at: .bottom, animated: animated)
+        }
+    }
+
+    private func scheduleClearHighlight(pid: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + highlightDuration) { [weak self] in
+            guard let self = self, self.highlightedPid == pid else { return }
+            self.highlightedPid = nil
+            if let row = self.displayItems.firstIndex(where: { $0.post.pid == pid }) {
+                self.tableView.reloadRows(at: [IndexPath(row: row, section: 0)], with: .none)
             }
         }
     }
@@ -377,19 +523,28 @@ class ThreadDetailViewController: UIViewController {
         jumpToPage(currentPage + 1)
     }
 
-    /// 回复刷新后定位到新回复楼层；如果当前页没有且还有后续页，继续加载下一页
+    /// 回复刷新/跨楼跳转后定位到目标楼层；如果当前页没有且还有后续页，继续加载下一页
     private func scrollToPendingReplyIfNeeded() {
         guard let pid = pendingScrollPid else { return }
         if let row = displayItems.firstIndex(where: { $0.post.pid == pid }) {
             pendingScrollPid = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self = self, row < self.displayItems.count else { return }
-                self.tableView.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: true)
+            let shouldHighlight = pendingHighlightPid == pid
+            pendingHighlightPid = nil
+            if shouldHighlight {
+                highlightedPid = pid
+                tableView.reloadRows(at: [IndexPath(row: row, section: 0)], with: .none)
+                scheduleClearHighlight(pid: pid)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self = self,
+                      let targetRow = self.displayItems.firstIndex(where: { $0.post.pid == pid }) else { return }
+                self.tableView.scrollToRow(at: IndexPath(row: targetRow, section: 0), at: .middle, animated: true)
             }
         } else if currentPage < totalPages {
             loadPage(currentPage + 1, mode: .replace, scrollToTop: false, useCache: false)
         } else {
             pendingScrollPid = nil
+            pendingHighlightPid = nil
         }
     }
 
@@ -505,7 +660,13 @@ extension ThreadDetailViewController: UITableViewDataSource, UITableViewDelegate
         }
 
         let item = displayItems[indexPath.row]
-        cell.configure(with: item.post, reply: item.reply)
+        let isHighlighted = (highlightedPid ?? -1) == item.post.pid
+        cell.configure(
+            with: item.post,
+            reply: item.reply,
+            replyCount: item.replyCount,
+            highlighted: isHighlighted
+        )
         cell.delegate = self
         return cell
     }

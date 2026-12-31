@@ -13,6 +13,8 @@ struct ThreadReplyInfo {
 struct ThreadDisplayItem {
     let post: ForumPost
     let reply: ThreadReplyInfo?
+    /// 挂在当前楼层下的回复总数（含多级回复），用于楼层左下角回复数
+    let replyCount: Int
 }
 
 /// 把线性的楼层列表整理成「回复挂到被回复楼层下面」的树形顺序。
@@ -65,8 +67,9 @@ enum ThreadDisplayBuilder {
         var items: [ThreadDisplayItem] = []
         var visited = Set<Int>()
 
-        func emit(_ index: Int, depth: Int) {
-            guard !visited.contains(index) else { return }
+        /// 输出该楼层及其子回复，返回该楼层下的回复总数（含多级）。
+        func emit(_ index: Int, depth: Int) -> Int {
+            guard !visited.contains(index) else { return 0 }
             visited.insert(index)
             let post = posts[index]
             var info: ThreadReplyInfo?
@@ -79,12 +82,20 @@ enum ThreadDisplayBuilder {
                     depth: max(1, depth)
                 )
             }
-            items.append(ThreadDisplayItem(post: post, reply: info))
+            let slot = items.count
+            items.append(ThreadDisplayItem(post: post, reply: info, replyCount: 0))
+            var total = 0
             if let kids = children[index] {
                 for child in kids {
-                    emit(child, depth: min(depth + 1, 2))
+                    let childAlreadyVisited = visited.contains(child)
+                    let childTotal = emit(child, depth: min(depth + 1, 2))
+                    if !childAlreadyVisited {
+                        total += 1 + childTotal
+                    }
                 }
             }
+            items[slot] = ThreadDisplayItem(post: post, reply: info, replyCount: total)
+            return total
         }
 
         // 先按原顺序输出顶层楼层，每个楼层后面紧跟挂在它下面的回复

@@ -203,7 +203,7 @@ final class PostNoticesViewController: UIViewController, UITableViewDataSource, 
         let item = items[indexPath.row]
         guard let tid = item.tid, tid > 0 else { return }
         let thread = makeMinimalThread(tid: tid, title: item.title, author: item.author, time: item.time)
-        let detailVC = ThreadDetailViewController(thread: thread)
+        let detailVC = ThreadDetailViewController(thread: thread, initialPage: 1, targetPid: item.pid)
         navigationController?.pushViewController(detailVC, animated: true)
     }
 }
@@ -390,7 +390,11 @@ final class MyContentViewController: UIViewController, UITableViewDataSource, UI
         tableView.deselectRow(at: indexPath, animated: true)
         let item = items[indexPath.row]
         guard let tid = item.tid, tid > 0 else { return }
-        let detailVC = ThreadDetailViewController(thread: makeMinimalThread(tid: tid, title: item.title, time: item.time))
+        let detailVC = ThreadDetailViewController(
+            thread: makeMinimalThread(tid: tid, title: item.title, time: item.time),
+            initialPage: 1,
+            targetPid: item.pid
+        )
         navigationController?.pushViewController(detailVC, animated: true)
     }
 

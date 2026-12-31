@@ -1,11 +1,13 @@
 import UIKit
 
-/// 侧栏「收藏」页：展示本地收藏的帖子（FavoriteManager），点击进入帖子详情。
+/// 侧栏「收藏」页：展示论坛「我的收藏」主题，打开时自动同步服务端并支持下拉刷新。
 final class FavoritesViewController: UIViewController {
 
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let emptyLabel = UILabel()
+    private let refreshControl = UIRefreshControl()
     private var threads: [ForumThread] = []
+    private var isSyncing = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -29,6 +31,7 @@ final class FavoritesViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reloadFavorites()
+        syncFromServer()
     }
 
     deinit {
@@ -46,6 +49,9 @@ final class FavoritesViewController: UIViewController {
         tableView.register(ThreadCell.self, forCellReuseIdentifier: ThreadCell.identifier)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 78
+        refreshControl.tintColor = Theme.primary
+        refreshControl.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
+        tableView.refreshControl = refreshControl
         view.addSubview(tableView)
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -75,8 +81,59 @@ final class FavoritesViewController: UIViewController {
 
     @objc private func reloadFavorites() {
         threads = FavoriteManager.shared.favoriteThreads
-        emptyLabel.isHidden = !threads.isEmpty
+        if threads.isEmpty {
+            if !LoginManager.shared.isLoggedIn {
+                emptyLabel.text = "登录后自动同步论坛收藏"
+            } else if isSyncing {
+                emptyLabel.text = "正在同步论坛收藏…"
+            } else {
+                emptyLabel.text = "还没有收藏的帖子\n在帖子详情页点右上角 ☆ 即可收藏"
+            }
+            emptyLabel.isHidden = false
+        } else {
+            emptyLabel.isHidden = true
+        }
         tableView.reloadData()
+    }
+
+    @objc private func handleRefresh() {
+        syncFromServer(manual: true)
+    }
+
+    private func syncFromServer(manual: Bool = false) {
+        guard !isSyncing else {
+            if manual { refreshControl.endRefreshing() }
+            return
+        }
+        guard LoginManager.shared.isLoggedIn else {
+            refreshControl.endRefreshing()
+            reloadFavorites()
+            return
+        }
+        isSyncing = true
+        if threads.isEmpty { reloadFavorites() }
+        Task { [weak self] in
+            do {
+                _ = try await FavoriteManager.shared.refreshFromServer()
+                await MainActor.run {
+                    guard let self = self else { return }
+                    self.isSyncing = false
+                    self.refreshControl.endRefreshing()
+                    self.reloadFavorites()
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self = self else { return }
+                    self.isSyncing = false
+                    self.refreshControl.endRefreshing()
+                    if self.threads.isEmpty {
+                        self.emptyLabel.text = "同步收藏失败\n\(error.localizedDescription)\n下拉可重试"
+                        self.emptyLabel.isHidden = false
+                    }
+                    self.tableView.reloadData()
+                }
+            }
+        }
     }
 
     @objc private func previewImagesSettingChanged() {

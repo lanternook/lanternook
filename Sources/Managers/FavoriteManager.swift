@@ -1,16 +1,31 @@
 import Foundation
 
-/// 帖子收藏管理器（本地，UserDefaults）。
-///
-/// 与项目已有的「版块收藏」(`ForumManager`) 一致，走纯本地存储：
-/// 不依赖论坛服务端接口，离线可用，不受 Cloudflare/网络影响。
+enum FavoriteError: LocalizedError {
+    case notLoggedIn
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notLoggedIn:
+            return "请先登录后再同步收藏"
+        case .failed(let message):
+            return message
+        }
+    }
+}
+
+/// 帖子收藏管理器：与论坛服务端「我的收藏」同步。
+/// - 本地保存一份缓存用于离线快速展示；
+/// - 打开收藏页/帖子详情时请求 `my.php?item=favorites&type=thread` 拉取最新收藏；
+/// - 收藏/取消收藏调用 Discuz AJAX `my.php?item=favorites&action=add|remove&inajax=1`。
 final class FavoriteManager {
     static let shared = FavoriteManager()
 
-    /// 收藏变化时发出，首页据此刷新（详情页收藏后返回首页能即时看到）
+    /// 收藏变化时发出，首页/详情页/收藏页据此刷新
     static let didChangeNotification = Notification.Name("FavoriteManager.didChange")
 
     private let storageKey = "favorite_threads_data"
+    private let lastSyncedKey = "favorite_threads_last_synced"
 
     private init() {}
 
@@ -28,38 +43,89 @@ final class FavoriteManager {
         favorites.map { $0.thread }
     }
 
+    var lastSyncedAt: Date? {
+        return UserDefaults.standard.object(forKey: lastSyncedKey) as? Date
+    }
+
     func isFavorited(tid: Int) -> Bool {
         favorites.contains { $0.thread.tid == tid }
     }
 
-    /// 加入收藏（已存在则更新为最新数据 + 刷新收藏时间置顶）
-    func add(_ thread: ForumThread) {
+    /// 从论坛服务端拉取全部收藏主题并替换本地缓存（最多翻 20 页）。
+    @discardableResult
+    func refreshFromServer() async throws -> [FavoriteThread] {
+        guard LoginManager.shared.isLoggedIn else { throw FavoriteError.notLoggedIn }
+
+        var collected: [MyContentItem] = []
+        var seenTids = Set<Int>()
+        var page = 1
+        var hasMore = true
+        while hasMore && page <= 20 {
+            let result = try await NetworkManager.shared.fetchFavoritesPage(page: page)
+            for item in result.items where !seenTids.contains(item.tid) {
+                seenTids.insert(item.tid)
+                collected.append(item)
+            }
+            hasMore = result.hasMore
+            page += 1
+        }
+
+        let now = Date()
+        let list: [FavoriteThread] = collected.enumerated().map { index, item in
+            let thread = ForumThread(
+                tid: item.tid,
+                title: item.title,
+                author: "",
+                authorUid: 0,
+                replyCount: 0,
+                viewCount: 0,
+                lastPostDate: item.time,
+                lastPostAuthor: "",
+                forumName: item.forumName
+            )
+            // 按服务端返回顺序（通常最近收藏在前）稳定排序
+            return FavoriteThread(thread: thread, favoritedAt: now.addingTimeInterval(-Double(index)))
+        }
+        save(list)
+        UserDefaults.standard.set(now, forKey: lastSyncedKey)
+        return list
+    }
+
+    /// 切换收藏状态：先请求服务端，成功后更新本地缓存；返回切换后是否为「已收藏」。
+    @discardableResult
+    func toggle(_ thread: ForumThread) async throws -> Bool {
+        guard LoginManager.shared.isLoggedIn else { throw FavoriteError.notLoggedIn }
+        let shouldAdd = !isFavorited(tid: thread.tid)
+        _ = try await NetworkManager.shared.favoriteAction(tid: thread.tid, add: shouldAdd)
+        if shouldAdd {
+            addLocal(thread)
+        } else {
+            removeLocal(tid: thread.tid)
+        }
+        return shouldAdd
+    }
+
+    func addLocal(_ thread: ForumThread) {
         var list = favorites.filter { $0.thread.tid != thread.tid }
         list.append(FavoriteThread(thread: thread, favoritedAt: Date()))
         save(list)
     }
 
-    func remove(tid: Int) {
+    func removeLocal(tid: Int) {
         let list = favorites.filter { $0.thread.tid != tid }
         save(list)
-    }
-
-    /// 切换收藏状态，返回切换后是否为「已收藏」
-    @discardableResult
-    func toggle(_ thread: ForumThread) -> Bool {
-        if isFavorited(tid: thread.tid) {
-            remove(tid: thread.tid)
-            return false
-        } else {
-            add(thread)
-            return true
-        }
     }
 
     private func save(_ list: [FavoriteThread]) {
         if let data = try? JSONEncoder().encode(list) {
             UserDefaults.standard.set(data, forKey: storageKey)
         }
-        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+            }
+        }
     }
 }
