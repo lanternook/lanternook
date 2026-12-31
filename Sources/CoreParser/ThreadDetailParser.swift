@@ -39,6 +39,13 @@ enum ThreadDetailParser {
         options: [.caseInsensitive]
     )
     private static let numericEntityInPollRegex = RegexMatcher("&#(?:([0-9]+)|[xX]([0-9a-fA-F]+));")
+    private static let attachMarkerRegex = try! NSRegularExpression(
+        pattern: "\\[(?:attach|attachimg)\\]\\s*(\\d+)\\s*\\[/(?:attach|attachimg)\\]",
+        options: [.caseInsensitive]
+    )
+    private static let downloadCountRegex = try! NSRegularExpression(
+        pattern: "下载次数\\s*[:：]?\\s*(\\d+)"
+    )
 
     // MARK: - DOM helper shims
 
@@ -618,6 +625,8 @@ enum ThreadDetailParser {
             postEl,
             "table tbody tr td.postcontent div.defaultpost div.postmessage div.postattachlist dl.attachimg"
         )
+        var tailImages: [(aid: String?, block: ContentBlock)] = []
+        var aidToImage: [String: ContentBlock] = [:]
         for dlEl in attachImgLists {
             var size: Int64 = 0
             if let sizeEm = firstMatch(dlEl, "em") {
@@ -630,7 +639,19 @@ enum ThreadDetailParser {
                 }
                 ?? selectArray(dlEl, "img").first
             guard let img = imgEl else { continue }
-            blocks.append(buildInternalImage(img, size: size, forumBaseUrl: forumBaseUrl))
+            let block = buildInternalImage(img, size: size, forumBaseUrl: forumBaseUrl)
+            let aid = attachmentAid(imgEl: img, dlEl: dlEl)
+            tailImages.append((aid: aid, block: block))
+            if let aid = aid { aidToImage[aid] = block }
+        }
+
+        // 正文中可能保留 [attach]6193834[/attach] 原生标记：把对应图片移动到标记所在位置并去掉裸标记
+        let spliced = spliceAttachMarkers(in: blocks, aidToImage: aidToImage)
+        blocks = spliced.blocks
+        let usedAids = spliced.usedAids
+        for item in tailImages {
+            if let aid = item.aid, usedAids.contains(aid) { continue }
+            blocks.append(item.block)
         }
 
         // 文末普通附件：dl.t_attachlist p.attachname
@@ -641,11 +662,21 @@ enum ThreadDetailParser {
             if href.hasPrefix("attachment.php?") {
                 let clonedAttach = cloneElement(attachEl)
                 for anchor in selectArray(clonedAttach, "a[href]") {
-                    try? anchor.remove()
+                    if attr(anchor, "href").contains("attachment.php?") {
+                        try? anchor.remove()
+                    }
                 }
-                let desc = nonEmptyTrimmed(
+                var desc = normalizedAttachmentDescription(
                     DiscuzTextDecoder.decodeDoubleEscapedEntities(text(clonedAttach))
                 )
+                // 下载次数可能在 dl.t_attachlist 的其它节点里，不在 p.attachname 内
+                if let parent = attachEl.parent() {
+                    let parentText = DiscuzTextDecoder.decodeDoubleEscapedEntities(text(parent))
+                    if let downloads = downloadCountText(in: parentText),
+                       !(desc ?? "").contains("下载次数") {
+                        desc = desc == nil ? downloads : "\(desc!), \(downloads)"
+                    }
+                }
                 let title = DiscuzTextDecoder.decodeDoubleEscapedEntities(text(linkEl))
                 blocks.append(
                     .attachment(
@@ -855,6 +886,143 @@ enum ThreadDetailParser {
         return end
     }
 
+    // MARK: - Attachment helpers
+
+    /// 从附件图片 id（aimg_6193834）或所在 dl 的 id 中取 aid，用于匹配正文里的 [attach]6193834[/attach] 标记。
+    private static func attachmentAid(imgEl: Element, dlEl: Element) -> String? {
+        for candidate in [attr(imgEl, "id"), attr(dlEl, "id")] {
+            let trimmed = candidate.discuzTrimmed
+            if let range = trimmed.range(of: "aimg_") {
+                let tail = String(trimmed[range.upperBound...])
+                if !tail.isEmpty && tail.allSatisfy({ $0 >= "0" && $0 <= "9" }) { return tail }
+            }
+            if let range = trimmed.range(of: "attach_") {
+                let tail = String(trimmed[range.upperBound...])
+                if !tail.isEmpty && tail.allSatisfy({ $0 >= "0" && $0 <= "9" }) { return tail }
+            }
+        }
+        return nil
+    }
+
+    private static func normalizedAttachmentDescription(_ raw: String) -> String? {
+        let trimmed = raw.discuzTrimmed
+        guard !trimmed.isEmpty else { return nil }
+        let collapsed = trimmed
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return collapsed.isEmpty ? nil : collapsed
+    }
+
+    private static func downloadCountText(in raw: String) -> String? {
+        let ns = raw as NSString
+        guard let match = downloadCountRegex.firstMatch(in: raw, options: [], range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1 else { return nil }
+        let count = ns.substring(with: match.range(at: 1))
+        return "下载次数: \(count)"
+    }
+
+    /// 把正文 text 块中的 [attach]aid[/attach] / [attachimg]aid[/attachimg] 替换为对应图片块，返回新块与已使用 aid。
+    private static func spliceAttachMarkers(
+        in blocks: [ContentBlock],
+        aidToImage: [String: ContentBlock]
+    ) -> (blocks: [ContentBlock], usedAids: Set<String>) {
+        guard !aidToImage.isEmpty else {
+            // 没有可匹配图片时也去掉裸 [attach] 标记，避免直接显示在正文里
+            return (stripAttachMarkers(in: blocks), [])
+        }
+        var output: [ContentBlock] = []
+        var usedAids = Set<String>()
+        for block in blocks {
+            guard case .text(let spans) = block else {
+                output.append(block)
+                continue
+            }
+            var currentSpans: [InlineSpan] = []
+            func flush() {
+                if !currentSpans.isEmpty {
+                    output.append(.text(currentSpans))
+                    currentSpans.removeAll()
+                }
+            }
+            for span in spans {
+                guard case .plain(let text, let format) = span else {
+                    currentSpans.append(span)
+                    continue
+                }
+                let ns = text as NSString
+                let matches = attachMarkerRegex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+                if matches.isEmpty {
+                    currentSpans.append(span)
+                    continue
+                }
+                var cursor = 0
+                for match in matches {
+                    let range = match.range
+                    if range.location > cursor {
+                        let prefix = ns.substring(with: NSRange(location: cursor, length: range.location - cursor))
+                        if !prefix.isEmpty { currentSpans.append(.plain(text: prefix, format: format)) }
+                    }
+                    let aid = match.numberOfRanges > 1 ? ns.substring(with: match.range(at: 1)) : ""
+                    flush()
+                    if let imageBlock = aidToImage[aid] {
+                        output.append(imageBlock)
+                        usedAids.insert(aid)
+                    }
+                    cursor = range.location + range.length
+                }
+                if cursor < ns.length {
+                    let suffix = ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
+                    if !suffix.isEmpty { currentSpans.append(.plain(text: suffix, format: format)) }
+                }
+            }
+            flush()
+        }
+        return (output, usedAids)
+    }
+
+    private static func stripAttachMarkers(in blocks: [ContentBlock]) -> [ContentBlock] {
+        var output: [ContentBlock] = []
+        for block in blocks {
+            guard case .text(let spans) = block else {
+                output.append(block)
+                continue
+            }
+            var newSpans: [InlineSpan] = []
+            var changed = false
+            for span in spans {
+                guard case .plain(let text, let format) = span else {
+                    newSpans.append(span)
+                    continue
+                }
+                let ns = text as NSString
+                let matches = attachMarkerRegex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+                if matches.isEmpty {
+                    newSpans.append(span)
+                    continue
+                }
+                changed = true
+                var cursor = 0
+                for match in matches {
+                    let range = match.range
+                    if range.location > cursor {
+                        let prefix = ns.substring(with: NSRange(location: cursor, length: range.location - cursor))
+                        if !prefix.isEmpty { newSpans.append(.plain(text: prefix, format: format)) }
+                    }
+                    cursor = range.location + range.length
+                }
+                if cursor < ns.length {
+                    let suffix = ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
+                    if !suffix.isEmpty { newSpans.append(.plain(text: suffix, format: format)) }
+                }
+            }
+            if !newSpans.isEmpty {
+                output.append(changed ? .text(newSpans) : block)
+            }
+        }
+        return output
+    }
+
     // MARK: - Node processors
 
     private static func processTextNode(
@@ -919,15 +1087,28 @@ enum ThreadDetailParser {
         for anchor in selectArray(spanEl, "a") {
             let href = attr(anchor, "href")
             if href.contains("attachment.php?") && !href.contains("nothumb=") {
-                var desc: String? = nil
+                var descParts: [String] = []
+                // 附件大小/下载次数可能位于 span 内部（anchor 之后）
+                let clonedSpan = cloneElement(spanEl)
+                for a in selectArray(clonedSpan, "a") {
+                    if attr(a, "href").contains("attachment.php?") {
+                        try? a.remove()
+                    }
+                }
+                let inside = DiscuzTextDecoder.decodeDoubleEscapedEntities(text(clonedSpan)).discuzTrimmed
+                if !inside.isEmpty { descParts.append(inside) }
                 var sibling = spanEl.nextSibling()
                 while let current = sibling, skippedNodes.contains(ObjectIdentifier(current)) {
                     sibling = current.nextSibling()
                 }
                 if let textSibling = sibling as? TextNode {
                     let decoded = DiscuzTextDecoder.decodeDoubleEscapedEntities(textSibling.text()).discuzTrimmed
-                    if !decoded.isEmpty { desc = decoded }
+                    if !decoded.isEmpty { descParts.append(decoded) }
                     skippedNodes.insert(ObjectIdentifier(textSibling))
+                }
+                var desc = normalizedAttachmentDescription(descParts.joined(separator: " "))
+                if let downloads = downloadCountText(in: text(spanEl)), !(desc ?? "").contains("下载次数") {
+                    desc = desc == nil ? downloads : "\(desc!), \(downloads)"
                 }
                 builder.addBlock(
                     .attachment(

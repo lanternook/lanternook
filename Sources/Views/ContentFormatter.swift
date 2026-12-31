@@ -391,17 +391,3 @@ class ContentFormatter {
         return attributed
     }
 }
-
-// MARK: - PostCell Content Update
-
-extension PostCell {
-
-    /// Updates the content label with formatted content
-    func setFormattedContent(_ content: String) {
-        let formattedContent = ContentFormatter.format(content)
-
-        contentLabel.attributedText = formattedContent
-        contentLabel.numberOfLines = 0
-        contentLabel.isUserInteractionEnabled = true
-    }
-}

@@ -150,4 +150,68 @@ final class ThreadDetailParserTests: XCTestCase {
         XCTAssertEqual(page.tid, "555")
         XCTAssertEqual(page.lastPage, 3)
     }
+
+    func testInlineAttachMarkerMovesImageToMarkerAndParsesPostStatus() throws {
+        let html = """
+            <html><body><div id="wrap"><div id="postlist">
+              <div id="post_2001"><table><tbody><tr>
+                <td class="postauthor"><div class="postinfo"><a href="space.php?uid=101">A</a></div></td>
+                <td class="postcontent">
+                  <div class="postinfo"><strong><a><em>1</em></a></strong><div class="posterinfo"><div class="authorinfo"><em>发表于 2026-12-31 10:00</em></div></div></div>
+                  <div class="defaultpost"><div class="postmessage">
+                    <div class="t_msgfontfix"><table><tbody><tr><td class="t_msgfont"><i class="pstatus"> 本帖最后由 A 于 2026-12-31 12:00 编辑 </i><br>前文<br>[attach]6193834[/attach]<br>后文</td></tr></tbody></table></div>
+                    <div class="postattachlist">
+                      <dl class="attachimg">
+                        <dt><img src="https://www.4d4y.com/forum/images/common/none.gif" file="https://img.example.invalid/attachments/a.png" id="aimg_6193834"></dt>
+                        <dd><p>a.png (5.21 MB)</p></dd>
+                      </dl>
+                    </div>
+                    <dl class="t_attachlist">
+                      <dt></dt>
+                      <dd><p class="attachname"><a href="attachment.php?aid=abc">file.ipa</a> (5.21 MB)</p><span class="attachmeta">下载次数: 7</span></dd>
+                    </dl>
+                  </div></div>
+                </td>
+              </tr></tbody></table></div>
+            </div></div></body></html>
+            """
+        let page = ThreadDetailParser.parse(html: html, tid: "2001")
+        XCTAssertEqual(page.floors.count, 1)
+        let floor = page.floors[0]
+        XCTAssertEqual(floor.postStatus, "本帖最后由 A 于 2026-12-31 12:00 编辑")
+        let blocks = floor.blocks
+        XCTAssertFalse(blocks.contains { block in
+            if case .text(let spans) = block {
+                return spans.contains { span in
+                    if case .plain(let text, _) = span { return text.contains("[attach]") }
+                    return false
+                }
+            }
+            return false
+        })
+        // 图片应插在「前文」和「后文」之间，而不是追加在正文末尾
+        let imageIndex = try XCTUnwrap(blocks.firstIndex { block in
+            if case .image(let full, _, _) = block { return full == "https://img.example.invalid/attachments/a.png" }
+            return false
+        })
+        XCTAssertTrue(blocks[..<imageIndex].contains { block in
+            if case .text(let spans) = block {
+                return spans.contains { if case .plain(let text, _) = $0 { return text.contains("前文") }; return false }
+            }
+            return false
+        })
+        XCTAssertTrue(blocks[(imageIndex + 1)...].contains { block in
+            if case .text(let spans) = block {
+                return spans.contains { if case .plain(let text, _) = $0 { return text.contains("后文") }; return false }
+            }
+            return false
+        })
+        // 下载次数即使位于 p.attachname 外，也应拼进附件描述
+        let attachment = blocks.compactMap { block -> (String, String?)? in
+            if case .attachment(_, let title, let description) = block { return (title, description) }
+            return nil
+        }.first
+        XCTAssertEqual(attachment?.0, "file.ipa")
+        XCTAssertTrue(attachment?.1?.contains("下载次数: 7") == true)
+    }
 }

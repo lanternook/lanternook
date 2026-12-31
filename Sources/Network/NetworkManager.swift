@@ -641,6 +641,7 @@ class NetworkManager {
                 floorNumber: floor.floor > 0 ? floor.floor : index + 1,
                 title: nil,
                 viewCount: 0,
+                postStatus: floor.postStatus,
                 blocks: floor.blocks
             ))
         }

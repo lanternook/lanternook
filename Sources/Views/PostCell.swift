@@ -8,6 +8,75 @@ protocol PostCellDelegate: AnyObject {
     func postCellDidUpdateLayout(_ cell: PostCell)
 }
 
+/// 引用块：独立卡片 + 贯穿整个块高度的左侧竖线，和正文清晰隔离。
+private final class QuoteCardView: UIView {
+    private let accentBar = UIView()
+    private let headerLabel = UILabel()
+    private let contentLabel = UILabel()
+    private let textStack = UIStackView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = Theme.card
+        layer.cornerRadius = 8
+        layer.masksToBounds = true
+        Theme.applyBorder(self, width: 0.5)
+
+        accentBar.backgroundColor = Theme.primary.withAlphaComponent(0.6)
+        accentBar.layer.cornerRadius = 1.5
+        accentBar.translatesAutoresizingMaskIntoConstraints = false
+
+        headerLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        headerLabel.textColor = Theme.secondaryText
+        headerLabel.numberOfLines = 1
+        headerLabel.lineBreakMode = .byTruncatingTail
+
+        contentLabel.font = .systemFont(ofSize: max(11, ReadingSettings.shared.fontSize - 1))
+        contentLabel.textColor = Theme.bodyText
+        contentLabel.numberOfLines = 0
+        contentLabel.lineBreakMode = .byWordWrapping
+        contentLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        textStack.axis = .vertical
+        textStack.spacing = 4
+        textStack.alignment = .fill
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.addArrangedSubview(headerLabel)
+        textStack.addArrangedSubview(contentLabel)
+
+        addSubview(accentBar)
+        addSubview(textStack)
+
+        NSLayoutConstraint.activate([
+            accentBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            accentBar.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            accentBar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            accentBar.widthAnchor.constraint(equalToConstant: 3),
+
+            textStack.leadingAnchor.constraint(equalTo: accentBar.trailingAnchor, constant: 8),
+            textStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            textStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            textStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(authorAndTime: String, contentText: String) {
+        let header = authorAndTime
+            .replacingOccurrences(of: " 发表于 ", with: " · ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        headerLabel.text = header
+        headerLabel.isHidden = header.isEmpty
+        contentLabel.text = contentText
+        contentLabel.isHidden = contentText.isEmpty
+        contentLabel.font = .systemFont(ofSize: max(11, ReadingSettings.shared.fontSize - 1))
+        textStack.setCustomSpacing(header.isEmpty ? 0 : 4, after: headerLabel)
+    }
+}
+
 class PostCell: UITableViewCell {
 
     static let identifier = "PostCell"
@@ -23,7 +92,7 @@ class PostCell: UITableViewCell {
     private let dateLabel = UILabel()
     private let floorLabel = UILabel()  // Shows floor number like "1楼"
     private let titleLabel = UILabel()
-    let contentLabel = UILabel()  // Internal for ContentFormatter extension
+    private let contentStackView = UIStackView()
     private let statsContainer = UIView()
     private let replyCountView = UIStackView()
     private let replyIcon = UIImageView()
@@ -33,14 +102,14 @@ class PostCell: UITableViewCell {
     private let viewLabel = UILabel()
     private let replyButton = UIButton(type: .system)  // Reply button for each post
     private let editButton = UIButton(type: .system)   // Edit button (own posts only)
-    private let imagesContainer = UIView()
-    private let imagesStackView = UIStackView()
     private let separatorLine = UIView()
-    // 回复楼层的视觉标识：左侧竖条 + 顶部「↳ 回复 N楼 @作者」提示行 + 整行缩进
+    // 回复楼层的视觉标识：左侧竖条 + 顶部「↳ 回复 N楼 @作者」提示行 + 整行缩进 + 独立卡片
     private let replyAccentBar = UIView()
     private let replyHeaderLabel = UILabel()
     private var containerLeadingConstraint: NSLayoutConstraint!
     private var containerTrailingConstraint: NSLayoutConstraint!
+    private var containerTopConstraint: NSLayoutConstraint!
+    private var containerBottomConstraint: NSLayoutConstraint!
     private var avatarTopNormalConstraint: NSLayoutConstraint!
     private var avatarTopReplyConstraint: NSLayoutConstraint!
 
@@ -50,6 +119,7 @@ class PostCell: UITableViewCell {
     /// 与 currentImageURLs 一一对应的原图地址（列表只加载缩略图，点开才加载原图）
     private var currentFullImageURLs: [String] = []
     private var imageHeightConstraints: [NSLayoutConstraint] = []
+    private var currentAvailableImageWidth: CGFloat = 300
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -64,11 +134,11 @@ class PostCell: UITableViewCell {
         selectionStyle = .none
         backgroundColor = Theme.background
 
-        // Container：全宽扁平行，不再使用圆角卡片；作为回复楼层时改为缩进的浅卡片
+        // Container：全宽扁平行，不再使用圆角卡片；作为回复楼层时改为缩进的独立卡片
         containerView.backgroundColor = .clear
         separatorLine.backgroundColor = Theme.separatorLine
 
-        replyAccentBar.backgroundColor = Theme.primary.withAlphaComponent(0.55)
+        replyAccentBar.backgroundColor = Theme.primary.withAlphaComponent(0.7)
         replyAccentBar.layer.cornerRadius = 1.5
         replyAccentBar.isHidden = true
 
@@ -124,27 +194,28 @@ class PostCell: UITableViewCell {
         titleLabel.textColor = Theme.titleText
         titleLabel.numberOfLines = 2
 
-        // Content preview
-        contentLabel.font = .systemFont(ofSize: 15)
-        contentLabel.textColor = Theme.bodyText
-        contentLabel.numberOfLines = 0
-        contentLabel.isUserInteractionEnabled = true
-        let linkTap = UITapGestureRecognizer(target: self, action: #selector(contentLabelTapped(_:)))
-        linkTap.cancelsTouchesInView = false
-        contentLabel.addGestureRecognizer(linkTap)
+        // 正文区：按内容块顺序垂直排列（文字/引用卡片/附件/图片都在原始位置）
+        contentStackView.axis = .vertical
+        contentStackView.alignment = .fill
+        contentStackView.spacing = 8
 
         // Stats container
-        let statConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)
-        replyIcon.image = UIImage(systemName: "message-square", withConfiguration: statConfig)
-        replyIcon.tintColor = Theme.secondaryText
+        let statConfig = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        replyIcon.image = UIImage(systemName: "arrowshape.turn.up.left.fill", withConfiguration: statConfig)
+        replyIcon.tintColor = Theme.primary
         replyIcon.contentMode = .scaleAspectFit
 
-        replyLabel.font = .systemFont(ofSize: 12)
-        replyLabel.textColor = Theme.secondaryText
+        replyLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        replyLabel.textColor = Theme.primary
 
         replyCountView.axis = .horizontal
-        replyCountView.spacing = 4
+        replyCountView.spacing = 3
         replyCountView.alignment = .center
+        replyCountView.isLayoutMarginsRelativeArrangement = true
+        replyCountView.layoutMargins = UIEdgeInsets(top: 0, left: 7, bottom: 0, right: 7)
+        replyCountView.backgroundColor = Theme.primary.withAlphaComponent(0.10)
+        replyCountView.layer.cornerRadius = 10
+        replyCountView.clipsToBounds = true
         replyCountView.addArrangedSubview(replyIcon)
         replyCountView.addArrangedSubview(replyLabel)
 
@@ -174,13 +245,6 @@ class PostCell: UITableViewCell {
         editButton.isHidden = true
         editButton.addTarget(self, action: #selector(editTapped), for: .touchUpInside)
 
-        // Images container and stack view
-        imagesStackView.axis = .vertical
-        imagesStackView.spacing = 6
-        imagesStackView.distribution = .fill
-        imagesContainer.addSubview(imagesStackView)
-        imagesContainer.isHidden = true
-
         // Add subviews
         contentView.addSubview(replyAccentBar)
         contentView.addSubview(containerView)
@@ -193,13 +257,12 @@ class PostCell: UITableViewCell {
         containerView.addSubview(dateLabel)
         containerView.addSubview(floorLabel)
         containerView.addSubview(titleLabel)
-        containerView.addSubview(contentLabel)
+        containerView.addSubview(contentStackView)
         containerView.addSubview(statsContainer)
         statsContainer.addSubview(replyCountView)
         statsContainer.addSubview(viewCountView)
         containerView.addSubview(replyButton)
         containerView.addSubview(editButton)
-        containerView.addSubview(imagesContainer)
         containerView.addSubview(separatorLine)
 
         setupConstraints()
@@ -214,7 +277,7 @@ class PostCell: UITableViewCell {
         dateLabel.translatesAutoresizingMaskIntoConstraints = false
         floorLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        contentLabel.translatesAutoresizingMaskIntoConstraints = false
+        contentStackView.translatesAutoresizingMaskIntoConstraints = false
         statsContainer.translatesAutoresizingMaskIntoConstraints = false
         replyCountView.translatesAutoresizingMaskIntoConstraints = false
         replyIcon.translatesAutoresizingMaskIntoConstraints = false
@@ -224,8 +287,6 @@ class PostCell: UITableViewCell {
         viewLabel.translatesAutoresizingMaskIntoConstraints = false
         replyButton.translatesAutoresizingMaskIntoConstraints = false
         editButton.translatesAutoresizingMaskIntoConstraints = false
-        imagesContainer.translatesAutoresizingMaskIntoConstraints = false
-        imagesStackView.translatesAutoresizingMaskIntoConstraints = false
         containerView.translatesAutoresizingMaskIntoConstraints = false
 
         separatorLine.translatesAutoresizingMaskIntoConstraints = false
@@ -234,20 +295,22 @@ class PostCell: UITableViewCell {
 
         containerLeadingConstraint = containerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor)
         containerTrailingConstraint = containerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+        containerTopConstraint = containerView.topAnchor.constraint(equalTo: contentView.topAnchor)
+        containerBottomConstraint = containerView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
         avatarTopNormalConstraint = avatarView.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 10)
         avatarTopReplyConstraint = avatarView.topAnchor.constraint(equalTo: replyHeaderLabel.bottomAnchor, constant: 8)
 
         NSLayoutConstraint.activate([
-            // Container - 全宽扁平；回复楼层时 leading 缩进（见 configure）
+            // Container - 全宽扁平；回复楼层时上下留 4pt 间隙、leading 缩进（见 configure）
             containerLeadingConstraint,
             containerTrailingConstraint,
-            containerView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            containerView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            containerTopConstraint,
+            containerBottomConstraint,
 
-            // 回复楼层左侧竖条
-            replyAccentBar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            replyAccentBar.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            replyAccentBar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            // 回复楼层左侧竖条：贴着回复卡片外侧，贯穿整张卡片高度
+            replyAccentBar.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: -10),
+            replyAccentBar.topAnchor.constraint(equalTo: containerView.topAnchor),
+            replyAccentBar.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
             replyAccentBar.widthAnchor.constraint(equalToConstant: 3),
 
             // 回复提示行：↳ 回复 3楼 @作者
@@ -295,18 +358,19 @@ class PostCell: UITableViewCell {
             titleLabel.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
 
             // Content - below title
-            contentLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            contentLabel.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
-            contentLabel.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
+            contentStackView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+            contentStackView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
+            contentStackView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
 
             // Stats container - below content
-            statsContainer.topAnchor.constraint(equalTo: contentLabel.bottomAnchor, constant: 6),
+            statsContainer.topAnchor.constraint(equalTo: contentStackView.bottomAnchor, constant: 6),
             statsContainer.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
             statsContainer.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
             statsContainer.heightAnchor.constraint(equalToConstant: 20),
 
             replyCountView.leadingAnchor.constraint(equalTo: statsContainer.leadingAnchor),
             replyCountView.centerYAnchor.constraint(equalTo: statsContainer.centerYAnchor),
+            replyCountView.heightAnchor.constraint(equalToConstant: 20),
 
             replyIcon.widthAnchor.constraint(equalToConstant: 12),
             replyIcon.heightAnchor.constraint(equalToConstant: 12),
@@ -325,17 +389,8 @@ class PostCell: UITableViewCell {
             editButton.trailingAnchor.constraint(equalTo: replyButton.leadingAnchor, constant: -12),
             editButton.centerYAnchor.constraint(equalTo: statsContainer.centerYAnchor),
 
-            // Images container - below stats
-            imagesContainer.topAnchor.constraint(equalTo: statsContainer.bottomAnchor, constant: 6),
-            imagesContainer.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
-            imagesContainer.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
-            imagesContainer.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -10),
-
-            // Images stack view fills container
-            imagesStackView.topAnchor.constraint(equalTo: imagesContainer.topAnchor),
-            imagesStackView.leadingAnchor.constraint(equalTo: imagesContainer.leadingAnchor),
-            imagesStackView.trailingAnchor.constraint(equalTo: imagesContainer.trailingAnchor),
-            imagesStackView.bottomAnchor.constraint(equalTo: imagesContainer.bottomAnchor),
+            // Bottom spacing（原图片区已内联，底部由 statsContainer 决定）
+            statsContainer.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -10),
 
             // Hairline separator
             separatorLine.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
@@ -347,21 +402,30 @@ class PostCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        // 取消进行中的图片下载，避免复用时把上一条 cell 的图片贴到这条上，
-        // 以及快速滚动时的无谓下载
+        resetContentStack()
+        currentPost = nil
         avatarView.sd_cancelCurrentImageLoad()
         avatarView.image = UIImage(systemName: "person.circle.fill")
-        for imgView in imageViews {
-            imgView.sd_cancelCurrentImageLoad()
-            imgView.removeFromSuperview()
-        }
-        imageViews.removeAll()
-        imageHeightConstraints.removeAll()
-        contentLabel.attributedText = nil
         titleLabel.text = nil
     }
 
+    private func resetContentStack() {
+        for imgView in imageViews {
+            imgView.sd_cancelCurrentImageLoad()
+        }
+        imageViews.removeAll()
+        imageHeightConstraints.removeAll()
+        currentImageURLs.removeAll()
+        currentFullImageURLs.removeAll()
+        for view in contentStackView.arrangedSubviews {
+            contentStackView.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+    }
+
     func configure(with post: ForumPost, reply: ThreadReplyInfo? = nil, replyCount: Int = 0, highlighted: Bool = false) {
+        currentPost = post
+        resetContentStack()
         applyReplyStyle(reply)
 
         if highlighted {
@@ -369,7 +433,6 @@ class PostCell: UITableViewCell {
         }
 
         authorNameLabel.text = post.author
-        dateLabel.text = post.postDate
 
         // Floor label
         floorLabel.text = "#\(post.floorNumber)楼"
@@ -384,7 +447,17 @@ class PostCell: UITableViewCell {
             .replacingOccurrences(of: "发表于", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Content: 优先使用 hipda-next-ng core-parser 的富内容块渲染；没有则走旧的纯文本格式化
+        // 当前单元格内图片的可用宽度（回复卡片缩进后不能按屏幕宽度算，否则图片会被压窄或溢出）
+        let replyIndent: CGFloat
+        if let reply = reply {
+            let level = max(1, min(reply.depth, 2))
+            replyIndent = 20 + CGFloat(level - 1) * 12 + 10
+        } else {
+            replyIndent = 0
+        }
+        currentAvailableImageWidth = max(120, UIScreen.main.bounds.width - replyIndent - 24)
+
+        // Content：按块顺序内联渲染文字/引用/附件/图片；没有富内容块时走旧的纯文本格式化
         if let blocks = post.blocks, !blocks.isEmpty {
             let visibleBlocks: [ContentBlock]
             if let reply = reply {
@@ -399,12 +472,25 @@ class PostCell: UITableViewCell {
             } else {
                 visibleBlocks = blocks
             }
-            contentLabel.attributedText = BlockContentRenderer.render(visibleBlocks)
-            contentLabel.numberOfLines = 0
-            contentLabel.isUserInteractionEnabled = true
+            renderBlocks(visibleBlocks)
         } else {
-            let contentText = post.content
-            setFormattedContent(contentText)
+            setFormattedContent(post.content)
+            for imageURL in post.images where !imageURL.isEmpty {
+                appendImageView(displayURL: imageURL, fullURL: imageURL)
+            }
+        }
+
+        // 编辑时间/楼层状态（如「本帖最后由 xxx 于 2026-8-8 10:09 编辑」）
+        if let status = post.postStatus?.trimmingCharacters(in: .whitespacesAndNewlines), !status.isEmpty {
+            let statusLabel = UILabel()
+            statusLabel.font = .italicSystemFont(ofSize: 12)
+            statusLabel.textColor = Theme.secondaryText
+            statusLabel.numberOfLines = 0
+            statusLabel.text = status
+            if let last = contentStackView.arrangedSubviews.last {
+                contentStackView.setCustomSpacing(6, after: last)
+            }
+            contentStackView.addArrangedSubview(statusLabel)
         }
 
         // Hide pinned badge by default
@@ -414,9 +500,6 @@ class PostCell: UITableViewCell {
         replyLabel.text = "\(replyCount)"
         replyCountView.isHidden = replyCount <= 0
         viewCountView.isHidden = true
-
-        // Store post for reply action
-        currentPost = post
 
         // 自己的楼层才显示「编辑」（作者 uid 未知时登录用户也显示，由服务端鉴权）
         let myUid = LoginManager.shared.uid
@@ -429,21 +512,12 @@ class PostCell: UITableViewCell {
         } else {
             avatarView.image = UIImage(systemName: "person.circle.fill")
         }
-
-        // Configure images
-        if let blocks = post.blocks, !blocks.isEmpty {
-            let pairs = BlockContentRenderer.imagePairs(from: blocks)
-            if !pairs.isEmpty {
-                configureImages(pairs.map { $0.display }, fullImageURLs: pairs.map { $0.full })
-            } else {
-                configureImages(post.images)
-            }
-        } else {
-            configureImages(post.images)
-        }
     }
 
     func configure(with thread: ForumThread) {
+        currentPost = nil
+        resetContentStack()
+        applyReplyStyle(nil)
         authorNameLabel.text = thread.author
         dateLabel.text = thread.lastPostDate
         titleLabel.text = thread.title
@@ -455,76 +529,101 @@ class PostCell: UITableViewCell {
 
         avatarView.image = UIImage(systemName: "person.circle.fill")
         pinnedBadge.isHidden = true
-
-        configureImages([])
     }
 
-    private func configureImages(_ imageURLs: [String], fullImageURLs: [String]? = nil) {
-        // Remove existing image views
-        for imgView in imageViews {
-            imgView.removeFromSuperview()
-        }
-        imageViews.removeAll()
-        imageHeightConstraints.removeAll()
-        currentImageURLs = imageURLs
-        currentFullImageURLs = fullImageURLs ?? imageURLs
+    // MARK: - 内容块内联渲染
 
-        // Remove existing arranged subviews
-        for view in imagesStackView.arrangedSubviews {
-            imagesStackView.removeArrangedSubview(view)
-            view.removeFromSuperview()
+    private func renderBlocks(_ blocks: [ContentBlock]) {
+        let imagePairs = BlockContentRenderer.imagePairs(from: blocks)
+        var imageIndex = 0
+        for block in blocks {
+            switch block {
+            case .image:
+                guard imageIndex < imagePairs.count else { continue }
+                let pair = imagePairs[imageIndex]
+                appendImageView(displayURL: pair.display, fullURL: pair.full)
+                imageIndex += 1
+            case .quote(let authorAndTime, _, let contentText, _, _):
+                let quoteView = QuoteCardView()
+                quoteView.configure(authorAndTime: authorAndTime, contentText: contentText)
+                contentStackView.addArrangedSubview(quoteView)
+            default:
+                let attributed = BlockContentRenderer.render([block])
+                guard attributed.length > 0 else { continue }
+                let label = makeContentLabel(attributed: attributed)
+                contentStackView.addArrangedSubview(label)
+            }
         }
+    }
 
-        if imageURLs.isEmpty {
-            imagesContainer.isHidden = true
-            return
-        }
+    private func makeContentLabel(attributed: NSAttributedString) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.attributedText = attributed
+        label.isUserInteractionEnabled = true
+        label.setContentCompressionResistancePriority(.required, for: .vertical)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(contentTextTapped(_:)))
+        tap.cancelsTouchesInView = false
+        label.addGestureRecognizer(tap)
+        return label
+    }
 
-        imagesContainer.isHidden = false
+    /// 兼容旧解析器（无 blocks）：正文按纯文本格式化显示。
+    func setFormattedContent(_ content: String) {
+        let formatted = ContentFormatter.format(content)
+        guard formatted.length > 0 else { return }
+        contentStackView.addArrangedSubview(makeContentLabel(attributed: formatted))
+    }
+
+    private func appendImageView(displayURL: String, fullURL: String) {
+        guard !displayURL.isEmpty else { return }
+        let index = currentImageURLs.count
+        let imageView = UIImageView()
+        // aspectFit：按原图比例完整显示，不裁切；宽度铺满正文区
+        imageView.contentMode = .scaleAspectFit
+        imageView.backgroundColor = Theme.muted
+        imageView.layer.cornerRadius = 8
+        imageView.clipsToBounds = true
+        imageView.isUserInteractionEnabled = true
+        imageView.tag = index
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+
+        let tapGesture = UITapGestureRecognizer(target: self, action: #selector(imageTapped(_:)))
+        imageView.addGestureRecognizer(tapGesture)
+
+        // 未加载完前先占位；加载完成后按原图比例更新高度，宽度始终铺满（不再被 520pt 高度上限压窄）
+        let initialHeight: CGFloat = 200
+        let heightConstraint = imageView.heightAnchor.constraint(equalToConstant: initialHeight)
+        heightConstraint.isActive = true
+        imageHeightConstraints.append(heightConstraint)
+
+        currentImageURLs.append(displayURL)
+        currentFullImageURLs.append(fullURL)
+        imageViews.append(imageView)
+        contentStackView.addArrangedSubview(imageView)
 
         let postPid = currentPost?.pid
-        let previewWidth = max(160, UIScreen.main.bounds.width - 24)
-        for (index, imageURL) in imageURLs.prefix(6).enumerated() {
-            let imageView = UIImageView()
-            // aspectFit：按原图比例完整显示，不裁切一楼长图/截图
-            imageView.contentMode = .scaleAspectFit
-            imageView.backgroundColor = Theme.muted
-            imageView.layer.cornerRadius = 8
-            imageView.clipsToBounds = true
-            imageView.isUserInteractionEnabled = true
-            imageView.tag = index
-
-            let tapGesture = UITapGestureRecognizer(target: self, action: #selector(imageTapped(_:)))
-            imageView.addGestureRecognizer(tapGesture)
-
-            imageView.translatesAutoresizingMaskIntoConstraints = false
-
-            let heightConstraint = imageView.heightAnchor.constraint(equalToConstant: 180)
-            heightConstraint.isActive = true
-            imageHeightConstraints.append(heightConstraint)
-
-            imageView.loadForumImage(from: imageURL, placeholder: nil) { [weak self, weak imageView] image, error in
-                guard let self = self, let imageView = imageView else { return }
-                if error != nil {
-                    imageView.backgroundColor = Theme.muted
-                    return
-                }
-                guard let image = image, image.size.width > 0, image.size.height > 0 else { return }
-                // cell 已被复用为别的帖子时不要改高度
-                guard self.currentPost?.pid == postPid, self.currentImageURLs == imageURLs else { return }
-                let ratio = image.size.height / image.size.width
-                let targetHeight = min(max(80, previewWidth * ratio), 520)
-                if abs(heightConstraint.constant - targetHeight) > 1 {
-                    heightConstraint.constant = targetHeight
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self = self else { return }
-                        self.delegate?.postCellDidUpdateLayout(self)
-                    }
+        let availableWidth = currentAvailableImageWidth
+        imageView.loadForumImage(from: displayURL, placeholder: nil) { [weak self, weak imageView] image, error in
+            guard let self = self, let imageView = imageView else { return }
+            if error != nil {
+                imageView.backgroundColor = Theme.muted
+                return
+            }
+            guard let image = image, image.size.width > 0, image.size.height > 0 else { return }
+            // cell 已被复用为别的帖子时不要改高度
+            guard self.currentPost?.pid == postPid,
+                  index < self.currentImageURLs.count,
+                  self.currentImageURLs[index] == displayURL else { return }
+            let ratio = image.size.height / image.size.width
+            let targetHeight = min(max(80, availableWidth * ratio), 2400)
+            if abs(heightConstraint.constant - targetHeight) > 1 {
+                heightConstraint.constant = targetHeight
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.delegate?.postCellDidUpdateLayout(self)
                 }
             }
-
-            imagesStackView.addArrangedSubview(imageView)
-            imageViews.append(imageView)
         }
     }
 
@@ -534,11 +633,14 @@ class PostCell: UITableViewCell {
             avatarTopNormalConstraint.isActive = true
             containerLeadingConstraint.constant = 0
             containerTrailingConstraint.constant = 0
+            containerTopConstraint.constant = 0
+            containerBottomConstraint.constant = 0
             replyHeaderLabel.isHidden = true
             replyHeaderLabel.text = nil
             replyAccentBar.isHidden = true
             containerView.backgroundColor = .clear
             containerView.layer.cornerRadius = 0
+            containerView.layer.borderWidth = 0
             containerView.layer.masksToBounds = false
             return
         }
@@ -547,6 +649,8 @@ class PostCell: UITableViewCell {
         let level = max(1, min(reply.depth, 2))
         containerLeadingConstraint.constant = 20 + CGFloat(level - 1) * 12
         containerTrailingConstraint.constant = -10
+        containerTopConstraint.constant = 4
+        containerBottomConstraint.constant = -4
 
         avatarTopNormalConstraint.isActive = false
         avatarTopReplyConstraint.isActive = true
@@ -555,20 +659,22 @@ class PostCell: UITableViewCell {
         replyHeaderLabel.isHidden = false
         replyAccentBar.isHidden = false
 
-        containerView.backgroundColor = Theme.card.withAlphaComponent(0.85)
+        containerView.backgroundColor = Theme.card
         containerView.layer.cornerRadius = 10
         containerView.layer.masksToBounds = true
+        Theme.applyBorder(containerView, color: Theme.primary.withAlphaComponent(0.18), width: 0.5)
     }
 
     // MARK: - 正文链接点击
 
-    @objc private func contentLabelTapped(_ gesture: UITapGestureRecognizer) {
-        guard let attributed = contentLabel.attributedText, attributed.length > 0 else { return }
-        let point = gesture.location(in: contentLabel)
+    @objc private func contentTextTapped(_ gesture: UITapGestureRecognizer) {
+        guard let label = gesture.view as? UILabel,
+              let attributed = label.attributedText, attributed.length > 0 else { return }
+        let point = gesture.location(in: label)
         let storage = NSTextStorage(attributedString: attributed)
         let layoutManager = NSLayoutManager()
         storage.addLayoutManager(layoutManager)
-        let container = NSTextContainer(size: contentLabel.bounds.size)
+        let container = NSTextContainer(size: label.bounds.size)
         container.lineFragmentPadding = 0
         container.maximumNumberOfLines = 0
         container.lineBreakMode = .byWordWrapping
