@@ -215,3 +215,82 @@ final class ThreadDetailParserTests: XCTestCase {
         XCTAssertTrue(attachment?.1?.contains("下载次数: 7") == true)
     }
 }
+
+extension ThreadDetailParserTests {
+    func testInlineAttachmentReadsDownloadCountFromHiddenPopup() throws {
+        let body = try SwiftSoup.parseBodyFragment(
+            """
+            <div class="t_msgfont">
+              <img src="images/attachicons/common.gif" border="0" alt="" />
+              <span style="white-space: nowrap" id="attach_6193903"><a href="attachment.php?aid=abc123" target="_blank"><strong>FourD4Y-unsigned.ipa</strong></a></span> (5.21 MB)
+              <div class="t_attach" id="attach_6193903_menu" style="position: absolute; display: none">
+                <br />下载次数: 12<br />
+                <div class="t_smallfont">2026-12-31 20:51</div>
+              </div>
+              后续正文
+            </div>
+            """
+        ).body()!
+        let blocks = ThreadDetailParser.parseContentBlocks(postMessageEl: body)
+        let attachment = try XCTUnwrap(blocks.compactMap { block -> (String, String?)? in
+            if case .attachment(_, let title, let description) = block { return (title, description) }
+            return nil
+        }.first)
+        XCTAssertEqual(attachment.0, "FourD4Y-unsigned.ipa")
+        XCTAssertTrue(attachment.1?.contains("(5.21 MB)") == true)
+        XCTAssertTrue(attachment.1?.contains("下载次数: 12") == true)
+        XCTAssertFalse(attachment.1?.contains("2026-12-31") == true)
+        let plain = blocks.compactMap { block -> String? in
+            if case .text(let spans) = block {
+                return spans.compactMap { span -> String? in
+                    if case .plain(let text, _) = span { return text }
+                    return nil
+                }.joined()
+            }
+            return nil
+        }.joined()
+        XCTAssertTrue(plain.contains("后续正文"))
+        XCTAssertFalse(plain.contains("下载次数"))
+    }
+}
+
+extension ThreadDetailParserTests {
+    func testTrailingAttachmentIgnoresHiddenPopupDateAndKeepsDownloadCount() throws {
+        let html = """
+            <html><body><div id="wrap"><div id="postlist">
+              <div id="post_2002"><table><tbody><tr>
+                <td class="postauthor"><div class="postinfo"><a href="space.php?uid=101">A</a></div></td>
+                <td class="postcontent">
+                  <div class="postinfo"><strong><a><em>1</em></a></strong><div class="posterinfo"><div class="authorinfo"><em>发表于 2026-12-31 10:00</em></div></div></div>
+                  <div class="defaultpost"><div class="postmessage">
+                    <div class="t_msgfontfix"><table><tbody><tr><td class="t_msgfont">正文</td></tr></tbody></table></div>
+                    <dl class="t_attachlist">
+                      <dt><img src="images/attachicons/common.gif" /></dt>
+                      <dd>
+                        <p class="attachname">
+                          <a href="attachment.php?aid=xyz" target="_blank" id="aid6193903">FourD4Y-unsigned.ipa</a>
+                          (5.21 MB)
+                          <div class="attach_popup" id="aid6193903_menu" style="display: none">
+                            <div class="cornerlayger">
+                              <p>下载次数: 9</p>
+                              <p>2026-12-31 20:51</p>
+                            </div>
+                          </div>
+                        </p>
+                      </dd>
+                    </dl>
+                  </div></div>
+                </td>
+              </tr></tbody></table></div>
+            </div></div></body></html>
+            """
+        let page = ThreadDetailParser.parse(html: html, tid: "2002")
+        let blocks = try XCTUnwrap(page.floors.first?.blocks)
+        let attachment = try XCTUnwrap(blocks.compactMap { block -> (String, String?)? in
+            if case .attachment(_, let title, let description) = block { return (title, description) }
+            return nil
+        }.first)
+        XCTAssertEqual(attachment.0, "FourD4Y-unsigned.ipa")
+        XCTAssertEqual(attachment.1, "(5.21 MB), 下载次数: 9")
+    }
+}

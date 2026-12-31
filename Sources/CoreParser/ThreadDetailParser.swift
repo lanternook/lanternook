@@ -666,16 +666,21 @@ enum ThreadDetailParser {
                         try? anchor.remove()
                     }
                 }
+                // Discuz 7.2 会把下载次数/时间放在 p.attachname 内隐藏的 attach_popup 弹层里
+                for popup in selectArray(clonedAttach, "div.attach_popup, div.t_attach") {
+                    try? popup.remove()
+                }
                 var desc = normalizedAttachmentDescription(
                     DiscuzTextDecoder.decodeDoubleEscapedEntities(text(clonedAttach))
                 )
-                // 下载次数可能在 dl.t_attachlist 的其它节点里，不在 p.attachname 内
+                // 下载次数可能在隐藏弹层或 dl.t_attachlist 的其它节点里
+                var countSource = DiscuzTextDecoder.decodeDoubleEscapedEntities(text(attachEl))
                 if let parent = attachEl.parent() {
-                    let parentText = DiscuzTextDecoder.decodeDoubleEscapedEntities(text(parent))
-                    if let downloads = downloadCountText(in: parentText),
-                       !(desc ?? "").contains("下载次数") {
-                        desc = desc == nil ? downloads : "\(desc!), \(downloads)"
-                    }
+                    countSource += " " + DiscuzTextDecoder.decodeDoubleEscapedEntities(text(parent))
+                }
+                if let downloads = downloadCountText(in: countSource),
+                   !(desc ?? "").contains("下载次数") {
+                    desc = desc == nil ? downloads : "\(desc!), \(downloads)"
                 }
                 let title = DiscuzTextDecoder.decodeDoubleEscapedEntities(text(linkEl))
                 blocks.append(
@@ -1107,6 +1112,13 @@ enum ThreadDetailParser {
                     skippedNodes.insert(ObjectIdentifier(textSibling))
                 }
                 var desc = normalizedAttachmentDescription(descParts.joined(separator: " "))
+                // Discuz 7.2 行内 [attach] 的下载次数在紧随其后的隐藏 div.t_attach 弹层里
+                let aid = inlineAttachmentAid(spanEl: spanEl, href: href)
+                if let popup = inlineAttachmentPopup(after: spanEl, matchingAid: aid),
+                   let downloads = downloadCountText(in: text(popup)),
+                   !(desc ?? "").contains("下载次数") {
+                    desc = desc == nil ? downloads : "\(desc!), \(downloads)"
+                }
                 if let downloads = downloadCountText(in: text(spanEl)), !(desc ?? "").contains("下载次数") {
                     desc = desc == nil ? downloads : "\(desc!), \(downloads)"
                 }
@@ -1121,6 +1133,42 @@ enum ThreadDetailParser {
             }
         }
         return isInternalAttach ? nil : inheritedFormat
+    }
+
+    private static func inlineAttachmentAid(spanEl: Element, href: String) -> String? {
+        let spanId = attr(spanEl, "id").discuzTrimmed
+        if spanId.hasPrefix("attach_") {
+            let tail = String(spanId.dropFirst("attach_".count))
+            if !tail.isEmpty { return tail }
+        }
+        if let range = href.range(of: "aid=") {
+            let digits = href[range.upperBound...].prefix { $0 >= "0" && $0 <= "9" }
+            if !digits.isEmpty { return String(digits) }
+        }
+        return nil
+    }
+
+    private static func inlineAttachmentPopup(after spanEl: Element, matchingAid aid: String?) -> Element? {
+        var sibling = spanEl.nextSibling()
+        var checked = 0
+        while let current = sibling, checked < 12 {
+            if let element = current as? Element {
+                if element.hasClass("t_attach") {
+                    if let aid = aid, !aid.isEmpty {
+                        if attr(element, "id").contains(aid) { return element }
+                    } else {
+                        return element
+                    }
+                } else if element.nodeName() == "span" && attr(element, "id").hasPrefix("attach_") {
+                    break
+                } else if element.nodeName() == "a" && attr(element, "href").contains("attachment.php?") {
+                    break
+                }
+            }
+            sibling = current.nextSibling()
+            checked += 1
+        }
+        return nil
     }
 
     private static func processAnchorElement(
