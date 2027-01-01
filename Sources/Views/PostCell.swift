@@ -757,8 +757,6 @@ extension PostCell: UITextViewDelegate {
         case .presentActions:
             // 长按链接：保留系统操作菜单（含复制链接），同时 editMenu 里也会追加「复制链接」
             return true
-        case .presentPreview:
-            return false
         @unknown default:
             return false
         }
