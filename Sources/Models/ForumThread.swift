@@ -15,6 +15,13 @@ struct ForumThread: Codable {
     var forumName: String? = nil
     /// 帖子所属版块 fid（列表接口填充，编辑帖子时用；旧缓存/收藏等可能为 nil）
     var fid: Int? = nil
+    /// 是否为版块内置顶帖（旧缓存可能没有该字段）
+    var isSticky: Bool? = nil
+    /// 是否为广告/推广帖（旧缓存可能没有该字段）
+    var isAd: Bool? = nil
+
+    var isStickyThread: Bool { isSticky ?? false }
+    var isAdThread: Bool { isAd ?? false }
 
     /// 帖子总页数（至少 1）
     var pageCount: Int { max(1, maxPage ?? 1) }

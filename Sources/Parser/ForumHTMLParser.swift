@@ -136,10 +136,21 @@ class ForumHTMLParser {
         // Try to get tid from id first
         let id = try row.attr("id")
         var tid: Int?
+        var isSticky = false
+        var isAd = false
 
+        if id.hasPrefix("stickthread_") {
+            isSticky = true
+        }
         if id.hasPrefix("stickthread_") || id.hasPrefix("normalthread_") {
             let tidString = id.replacingOccurrences(of: "stickthread_", with: "").replacingOccurrences(of: "normalthread_", with: "")
             tid = Int(tidString)
+        }
+
+        // 有些模板不把置顶帖放在 stickthread_ tbody 里，而是用 pin 图标标记
+        if !isSticky,
+           (try? row.select("img[src*='pin_'], img[alt*='置顶']").first()) != nil {
+            isSticky = true
         }
 
         // If no tid from id, try to extract from thread link
@@ -154,9 +165,28 @@ class ForumHTMLParser {
 
         // Extract title - from th.subject
         var title = "无标题"
-        if let thSubject = try? row.select("th.subject").first(),
-           let titleLink = try? thSubject.select("a[href*='viewthread.php?tid=']").first() {
-            title = try titleLink.text()
+        var subjectText = ""
+        if let thSubject = try? row.select("th.subject").first() {
+            subjectText = (try? thSubject.text()) ?? ""
+            if let titleLink = try? thSubject.select("a[href*='viewthread.php?tid=']").first() {
+                title = try titleLink.text()
+            }
+        }
+
+        // 广告/推广帖识别：源码带广告标记，或标题以 [广告]/【推广】等前缀开头
+        if !isAd {
+            let rowClass = ((try? row.attr("class")) ?? "").lowercased()
+            let markerTokens = ["adthread", "ad_thread", "advert", "sponsor"]
+            if markerTokens.contains(where: { id.lowercased().contains($0) || rowClass.contains($0) }) {
+                isAd = true
+            }
+        }
+        if !isAd,
+           (try? row.select("th.subject .ad, th.subject .adthread, th.subject [class*='adthread']").first()) != nil {
+            isAd = true
+        }
+        if !isAd && (looksLikeAdTitle(title) || looksLikeAdTitle(subjectText)) {
+            isAd = true
         }
 
         // Extract author - from td.author
@@ -218,8 +248,35 @@ class ForumHTMLParser {
             viewCount: viewCount,
             lastPostDate: lastPostDate,
             lastPostAuthor: lastPostAuthor,
-            maxPage: maxPage > 1 ? maxPage : nil
+            maxPage: maxPage > 1 ? maxPage : nil,
+            isSticky: isSticky ? true : nil,
+            isAd: isAd ? true : nil
         )
+    }
+
+    /// 标题是否带明显的广告/推广前缀（避免把普通讨论「广告行业…」误判成广告）。
+    private static func looksLikeAdTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        let exactPrefixes = [
+            "[广告]", "【广告】", "[推广]", "【推广】", "[赞助]", "【赞助】",
+            "[ad]", "广告:", "广告：", "推广:", "推广：", "ad:", "ad："
+        ]
+        if exactPrefixes.contains(where: { lower.hasPrefix($0) }) {
+            return true
+        }
+        // 兼容「(广告)」「（广告）」这类括号前缀，以及 Discuz 分类前缀显示成「广告 xxx」的情况
+        let bracketPrefixes = ["(广告)", "（广告）", "(推广)", "（推广）", "(赞助)", "（赞助）", "广告 ", "广告\t", "推广 ", "赞助 "]
+        if bracketPrefixes.contains(where: { trimmed.hasPrefix($0) }) {
+            return true
+        }
+        if trimmed == "广告" || trimmed == "推广" || trimmed == "赞助" {
+            return true
+        }
+        // 常见的广告位/招租文案（正文里正常讨论广告不会匹配这些组合）
+        let adPhrases = ["广告位招租", "广告位出租", "广告招租", "广告合作", "推广合作"]
+        return adPhrases.contains(where: { trimmed.contains($0) })
     }
 
     private static func extractPageFromURL(_ url: String) -> Int? {

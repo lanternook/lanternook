@@ -421,7 +421,7 @@ final class RootDrawerViewController: UIViewController, UIGestureRecognizerDeleg
 extension UIViewController {
     func installDrawerMenuButton() {
         let item = UIBarButtonItem(
-            image: UIImage(systemName: "line.3.horizontal"),
+            image: Self.drawerMenuIcon(),
             style: .plain,
             target: self,
             action: #selector(drawerMenuButtonTapped)
@@ -429,6 +429,30 @@ extension UIViewController {
         item.tintColor = Theme.primary
         item.accessibilityLabel = "菜单"
         navigationItem.leftBarButtonItem = item
+    }
+
+    /// iOS 14 没有 line.3.horizontal 这个 SF Symbol，用旧名称兜底，再兜底手绘三横杠。
+    private static func drawerMenuIcon() -> UIImage {
+        if #available(iOS 15.0, *), let image = UIImage(systemName: "line.3.horizontal") {
+            return image
+        }
+        if let legacy = UIImage(systemName: "line.horizontal.3") {
+            return legacy
+        }
+        let size = CGSize(width: 24, height: 24)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let drawn = renderer.image { _ in
+            UIColor.black.setStroke()
+            let path = UIBezierPath()
+            path.lineWidth = 2
+            path.lineCapStyle = .round
+            for y in [CGFloat(6), 12, 18] {
+                path.move(to: CGPoint(x: 4, y: y))
+                path.addLine(to: CGPoint(x: 20, y: y))
+            }
+            path.stroke()
+        }
+        return drawn.withRenderingMode(.alwaysTemplate)
     }
 
     @objc func drawerMenuButtonTapped() {

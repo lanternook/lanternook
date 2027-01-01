@@ -6,7 +6,11 @@ class ThreadListViewController: UIViewController {
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let emptyLabel = UILabel()
     private let loadingIndicator = UIActivityIndicatorView(style: .large)
-    private var threads: [ForumThread] = []
+    private var allThreads: [ForumThread] = []
+    /// 按设置过滤置顶帖/广告帖后的展示列表
+    private var threads: [ForumThread] {
+        allThreads.filter { ThreadListSettings.shared.shouldShow($0) }
+    }
     private var currentPage = 1
     private var totalPages = 1
     private var isLoading = false
@@ -45,10 +49,25 @@ class ThreadListViewController: UIViewController {
             name: PrefetchManager.cacheClearedNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(threadListSettingsChanged),
+            name: ThreadListSettings.didChangeNotification,
+            object: nil
+        )
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func threadListSettingsChanged() {
+        guard isViewLoaded else { return }
+        updateEmptyState()
+        tableView.reloadData()
+        DispatchQueue.main.async { [weak self] in
+            self?.prefetchVisibleThreads()
+        }
     }
 
     @objc private func previewImagesSettingChanged() {
@@ -175,9 +194,9 @@ class ThreadListViewController: UIViewController {
                     self.refreshControl?.endRefreshing()
 
                     if self.currentPage == 1 {
-                        self.threads = fetchedThreads
+                        self.allThreads = fetchedThreads
                     } else {
-                        self.threads.append(contentsOf: fetchedThreads)
+                        self.allThreads.append(contentsOf: fetchedThreads)
                     }
 
                     self.updateEmptyState()

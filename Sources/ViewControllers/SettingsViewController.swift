@@ -28,6 +28,10 @@ class SettingsViewController: UIViewController {
     private let cellularPrefetchSwitch = UISwitch()
     private let cacheSizeLabel = UILabel()
 
+    // 列表过滤：屏蔽置顶贴 / 广告贴
+    private let hideStickySwitch = UISwitch()
+    private let hideAdSwitch = UISwitch()
+
     // 外观
     private let followSystemSwitch = UISwitch()
     private let darkModeSwitch = UISwitch()
@@ -50,6 +54,7 @@ class SettingsViewController: UIViewController {
         super.viewWillAppear(animated)
         refreshAppearanceControls()
         cellularPrefetchSwitch.isOn = PrefetchManager.shared.allowsCellularPrefetch
+        refreshListFilterControls()
         refreshCacheSize()
     }
 
@@ -162,6 +167,33 @@ class SettingsViewController: UIViewController {
         previewSection.axis = .vertical
         previewSection.spacing = 6
 
+        // 列表过滤：屏蔽置顶贴 / 广告贴
+        let hideStickyTitle = makeSectionTitle("屏蔽置顶贴")
+        hideStickySwitch.onTintColor = Theme.primary
+        hideStickySwitch.addTarget(self, action: #selector(hideStickySwitchChanged), for: .valueChanged)
+        let hideStickyHeader = UIStackView(arrangedSubviews: [hideStickyTitle, hideStickySwitch])
+        hideStickyHeader.axis = .horizontal
+        hideStickyHeader.alignment = .center
+        hideStickyHeader.distribution = .equalSpacing
+
+        let hideAdTitle = makeSectionTitle("屏蔽广告贴")
+        hideAdSwitch.onTintColor = Theme.primary
+        hideAdSwitch.addTarget(self, action: #selector(hideAdSwitchChanged), for: .valueChanged)
+        let hideAdHeader = UIStackView(arrangedSubviews: [hideAdTitle, hideAdSwitch])
+        hideAdHeader.axis = .horizontal
+        hideAdHeader.alignment = .center
+        hideAdHeader.distribution = .equalSpacing
+
+        let filterCaption = UILabel()
+        filterCaption.text = "开启后，版块帖子列表会隐藏对应帖子；设置立即生效，不影响直接搜索或收藏打开帖子。"
+        filterCaption.font = .systemFont(ofSize: 12)
+        filterCaption.textColor = Theme.secondaryText
+        filterCaption.numberOfLines = 0
+
+        let filterSection = UIStackView(arrangedSubviews: [hideStickyHeader, hideAdHeader, filterCaption])
+        filterSection.axis = .vertical
+        filterSection.spacing = 10
+
         // 允许移动网络预加载
         let cellularTitle = makeSectionTitle("允许移动网络预加载")
         cellularPrefetchSwitch.isOn = PrefetchManager.shared.allowsCellularPrefetch
@@ -264,6 +296,7 @@ class SettingsViewController: UIViewController {
             lineSpacingHeader, lineSpacingSlider,
             prefetchSection,
             previewSection,
+            filterSection,
             cellularSection,
             cacheSection,
             versionLabel
@@ -275,6 +308,7 @@ class SettingsViewController: UIViewController {
         stack.setCustomSpacing(24, after: lineSpacingSlider)
         stack.setCustomSpacing(24, after: prefetchSection)
         stack.setCustomSpacing(24, after: previewSection)
+        stack.setCustomSpacing(24, after: filterSection)
         stack.setCustomSpacing(24, after: cellularSection)
         stack.setCustomSpacing(28, after: cacheSection)
         contentView.addSubview(stack)
@@ -320,6 +354,12 @@ class SettingsViewController: UIViewController {
         lineSpacingSlider.value = Float(ReadingSettings.shared.lineSpacing)
         updateValueLabels()
         refreshAppearanceControls()
+        refreshListFilterControls()
+    }
+
+    private func refreshListFilterControls() {
+        hideStickySwitch.isOn = ThreadListSettings.shared.hidesStickyThreads
+        hideAdSwitch.isOn = ThreadListSettings.shared.hidesAdThreads
     }
 
     private func refreshAppearanceControls() {
@@ -376,6 +416,14 @@ class SettingsViewController: UIViewController {
 
     @objc private func cellularPrefetchSwitchChanged() {
         PrefetchManager.shared.allowsCellularPrefetch = cellularPrefetchSwitch.isOn
+    }
+
+    @objc private func hideStickySwitchChanged() {
+        ThreadListSettings.shared.hidesStickyThreads = hideStickySwitch.isOn
+    }
+
+    @objc private func hideAdSwitchChanged() {
+        ThreadListSettings.shared.hidesAdThreads = hideAdSwitch.isOn
     }
 
     // MARK: - 清理缓存
@@ -454,5 +502,7 @@ class SettingsViewController: UIViewController {
         PrefetchManager.shared.isEnabled = true
         cellularPrefetchSwitch.isOn = false
         PrefetchManager.shared.allowsCellularPrefetch = false
+        ThreadListSettings.shared.reset()
+        refreshListFilterControls()
     }
 }

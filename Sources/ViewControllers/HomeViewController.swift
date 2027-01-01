@@ -14,7 +14,11 @@ class HomeViewController: UIViewController {
     private var isFilterPanelVisible = false
 
     private var activeFid: Int = ForumSelectionManager.shared.activeFid
-    private var threads: [ForumThread] = []
+    private var allThreads: [ForumThread] = []
+    /// 按设置过滤置顶帖/广告帖后的展示列表
+    private var threads: [ForumThread] {
+        allThreads.filter { ThreadListSettings.shared.shouldShow($0) }
+    }
     private var currentPage = 1
     private var isLoading = false
     private var hasMore = true
@@ -55,6 +59,12 @@ class HomeViewController: UIViewController {
             self,
             selector: #selector(prefetchCacheCleared),
             name: PrefetchManager.cacheClearedNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(threadListSettingsChanged),
+            name: ThreadListSettings.didChangeNotification,
             object: nil
         )
         reloadForActiveForum()
@@ -281,7 +291,7 @@ class HomeViewController: UIViewController {
         updateTitleButton()
         generation += 1
         isLoading = false
-        threads = []
+        allThreads = []
         currentPage = 1
         hasMore = true
         loadError = nil
@@ -331,8 +341,8 @@ class HomeViewController: UIViewController {
                         for item in list {
                             var thread = item
                             thread.forumName = name
-                            if !self.threads.contains(where: { $0.tid == thread.tid }) {
-                                self.threads.append(thread)
+                            if !self.allThreads.contains(where: { $0.tid == thread.tid }) {
+                                self.allThreads.append(thread)
                             }
                         }
                         self.hasMore = true
@@ -422,6 +432,15 @@ class HomeViewController: UIViewController {
         pendingPrefetchReload.removeAll()
         for tid in pending {
             reloadRowIfVisible(tid: tid)
+        }
+    }
+
+    @objc private func threadListSettingsChanged() {
+        guard isViewLoaded else { return }
+        updateEmptyState()
+        tableView.reloadData()
+        DispatchQueue.main.async { [weak self] in
+            self?.prefetchVisibleThreads()
         }
     }
 

@@ -6,13 +6,14 @@ protocol PostCellDelegate: AnyObject {
     func postCellDidTapReply(_ cell: PostCell, post: ForumPost)
     func postCellDidTapEdit(_ cell: PostCell, post: ForumPost)
     func postCellDidUpdateLayout(_ cell: PostCell)
+    func postCell(_ cell: PostCell, didTapLink url: URL)
 }
 
 /// 引用块：独立卡片 + 贯穿整个块高度的左侧竖线，和正文清晰隔离。
 private final class QuoteCardView: UIView {
     private let accentBar = UIView()
     private let headerLabel = UILabel()
-    private let contentLabel = UILabel()
+    private let contentTextView = SelectableTextView()
     private let textStack = UIStackView()
 
     override init(frame: CGRect) {
@@ -31,18 +32,12 @@ private final class QuoteCardView: UIView {
         headerLabel.numberOfLines = 1
         headerLabel.lineBreakMode = .byTruncatingTail
 
-        contentLabel.font = .systemFont(ofSize: max(11, ReadingSettings.shared.fontSize - 1))
-        contentLabel.textColor = Theme.bodyText
-        contentLabel.numberOfLines = 0
-        contentLabel.lineBreakMode = .byWordWrapping
-        contentLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-
         textStack.axis = .vertical
         textStack.spacing = 4
         textStack.alignment = .fill
         textStack.translatesAutoresizingMaskIntoConstraints = false
         textStack.addArrangedSubview(headerLabel)
-        textStack.addArrangedSubview(contentLabel)
+        textStack.addArrangedSubview(contentTextView)
 
         addSubview(accentBar)
         addSubview(textStack)
@@ -70,9 +65,14 @@ private final class QuoteCardView: UIView {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         headerLabel.text = header
         headerLabel.isHidden = header.isEmpty
-        contentLabel.text = contentText
-        contentLabel.isHidden = contentText.isEmpty
-        contentLabel.font = .systemFont(ofSize: max(11, ReadingSettings.shared.fontSize - 1))
+        contentTextView.attributedText = NSAttributedString(
+            string: contentText,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: max(11, ReadingSettings.shared.fontSize - 1)),
+                .foregroundColor: Theme.bodyText
+            ]
+        )
+        contentTextView.isHidden = contentText.isEmpty
         textStack.setCustomSpacing(header.isEmpty ? 0 : 4, after: headerLabel)
     }
 }
@@ -550,29 +550,34 @@ class PostCell: UITableViewCell {
             default:
                 let attributed = BlockContentRenderer.render([block])
                 guard attributed.length > 0 else { continue }
-                let label = makeContentLabel(attributed: attributed)
-                contentStackView.addArrangedSubview(label)
+                let textView = makeContentTextView(attributed: attributed)
+                contentStackView.addArrangedSubview(textView)
             }
         }
     }
 
-    private func makeContentLabel(attributed: NSAttributedString) -> UILabel {
-        let label = UILabel()
-        label.numberOfLines = 0
-        label.attributedText = attributed
-        label.isUserInteractionEnabled = true
-        label.setContentCompressionResistancePriority(.required, for: .vertical)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(contentTextTapped(_:)))
-        tap.cancelsTouchesInView = false
-        label.addGestureRecognizer(tap)
-        return label
+    private func makeContentTextView(attributed: NSAttributedString) -> SelectableTextView {
+        // UITextView 的 .link 属性用 NSURL 最稳；同时把相对链接补全为 4D4Y 绝对地址
+        let normalized = NSMutableAttributedString(attributedString: attributed)
+        let fullRange = NSRange(location: 0, length: normalized.length)
+        attributed.enumerateAttribute(.link, in: fullRange, options: []) { value, range, _ in
+            if let raw = value as? String, let url = ForumLinkParser.normalizedURL(from: raw) {
+                normalized.addAttribute(.link, value: url, range: range)
+            } else if let url = value as? URL {
+                normalized.addAttribute(.link, value: url, range: range)
+            }
+        }
+        let textView = SelectableTextView()
+        textView.attributedText = normalized
+        textView.delegate = self
+        return textView
     }
 
     /// 兼容旧解析器（无 blocks）：正文按纯文本格式化显示。
     func setFormattedContent(_ content: String) {
         let formatted = ContentFormatter.format(content)
         guard formatted.length > 0 else { return }
-        contentStackView.addArrangedSubview(makeContentLabel(attributed: formatted))
+        contentStackView.addArrangedSubview(makeContentTextView(attributed: formatted))
     }
 
     private func appendImageView(displayURL: String, fullURL: String) {
@@ -665,61 +670,34 @@ class PostCell: UITableViewCell {
         Theme.applyBorder(containerView, color: Theme.primary.withAlphaComponent(0.18), width: 0.5)
     }
 
-    // MARK: - 正文链接点击
+    // MARK: - 正文链接 / 长按菜单
 
-    @objc private func contentTextTapped(_ gesture: UITapGestureRecognizer) {
-        guard let label = gesture.view as? UILabel,
-              let attributed = label.attributedText, attributed.length > 0 else { return }
-        let point = gesture.location(in: label)
-        let storage = NSTextStorage(attributedString: attributed)
-        let layoutManager = NSLayoutManager()
-        storage.addLayoutManager(layoutManager)
-        let container = NSTextContainer(size: label.bounds.size)
-        container.lineFragmentPadding = 0
-        container.maximumNumberOfLines = 0
-        container.lineBreakMode = .byWordWrapping
-        layoutManager.addTextContainer(container)
-        layoutManager.ensureLayout(for: container)
+    /// 从选中范围里找出链接地址；长按链接时在系统菜单里追加「复制链接」。
+    private func linkURL(in textView: UITextView, range: NSRange) -> URL? {
+        guard let attributed = textView.attributedText, attributed.length > 0 else { return nil }
+        let location = max(0, min(range.location, attributed.length))
+        let maxLength = attributed.length - location
+        let length = max(0, min(range.length, maxLength))
 
-        let usedRect = layoutManager.usedRect(for: container)
-        guard usedRect.contains(point) else { return }
-        let charIndex = layoutManager.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
-        guard charIndex < attributed.length else { return }
-        // 确认点击位置确实落在该字符字形附近（行尾空白不算）
-        let glyphIndex = layoutManager.glyphIndexForCharacter(at: charIndex)
-        let glyphRect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
-        guard glyphRect.insetBy(dx: -6, dy: -6).contains(point) else { return }
-
-        guard let value = attributed.attribute(.link, at: charIndex, effectiveRange: nil) else { return }
-        var url: URL?
-        if let u = value as? URL {
-            url = u
-        } else if let s = value as? String {
-            url = Self.resolveLinkURL(s)
+        var linkValue: Any?
+        if length > 0 {
+            attributed.enumerateAttribute(.link, in: NSRange(location: location, length: length), options: []) { value, _, stop in
+                if let value = value {
+                    linkValue = value
+                    stop.pointee = true
+                }
+            }
+        } else if location < attributed.length {
+            linkValue = attributed.attribute(.link, at: location, effectiveRange: nil)
         }
-        guard let target = url else { return }
-        openLink(target)
+        guard let value = linkValue else { return nil }
+        if let url = value as? URL { return url }
+        if let raw = value as? String { return ForumLinkParser.normalizedURL(from: raw) }
+        return nil
     }
 
-    private static func resolveLinkURL(_ raw: String) -> URL? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "&amp;", with: "&")
-        guard !s.isEmpty else { return nil }
-        if s.hasPrefix("//") { s = "https:" + s }
-        if let u = URL(string: s), u.scheme != nil { return u }
-        let base = URL(string: "https://www.4d4y.com/forum/")
-        return URL(string: s, relativeTo: base)?.absoluteURL
-    }
-
-    private func openLink(_ url: URL) {
-        let scheme = (url.scheme ?? "").lowercased()
-        if scheme == "http" || scheme == "https" {
-            guard let top = UIApplication.shared.topMostViewController() else { return }
-            let safari = SFSafariViewController(url: url)
-            top.present(safari, animated: true)
-        } else {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
-        }
+    private func copyLinkFromMenu(_ url: URL) {
+        UIPasteboard.general.string = url.absoluteString
     }
 
     @objc private func replyTapped() {
@@ -762,5 +740,36 @@ class PostCell: UITableViewCell {
         let fullScreenVC = FullScreenImageViewController(image: image)
         fullScreenVC.modalPresentationStyle = .fullScreen
         window.rootViewController?.present(fullScreenVC, animated: true)
+    }
+}
+
+
+// MARK: - UITextViewDelegate
+
+extension PostCell: UITextViewDelegate {
+
+    func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
+        switch interaction {
+        case .invokeDefaultAction:
+            // 单击链接：交给我们自己处理（论坛帖子先确认，其余用应用内 Safari）
+            delegate?.postCell(self, didTapLink: URL)
+            return false
+        case .presentActions:
+            // 长按链接：保留系统操作菜单（含复制链接），同时 editMenu 里也会追加「复制链接」
+            return true
+        case .presentPreview:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    @available(iOS 13.0, *)
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let url = linkURL(in: textView, range: range) else { return nil }
+        let copy = UIAction(title: "复制链接", image: UIImage(systemName: "link")) { [weak self] _ in
+            self?.copyLinkFromMenu(url)
+        }
+        return UIMenu(title: "", children: [copy] + suggestedActions)
     }
 }

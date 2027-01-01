@@ -1,4 +1,5 @@
 import UIKit
+import SafariServices
 
 class ThreadDetailViewController: UIViewController {
 
@@ -699,6 +700,58 @@ extension ThreadDetailViewController: UITableViewDataSource, UITableViewDelegate
 // MARK: - PostCellDelegate
 
 extension ThreadDetailViewController: PostCellDelegate {
+    func postCell(_ cell: PostCell, didTapLink url: URL) {
+        if let link = ForumLinkParser.forumThreadLink(from: url) {
+            promptOpenForumThread(link)
+            return
+        }
+        let scheme = (url.scheme ?? "").lowercased()
+        if scheme == "http" || scheme == "https" {
+            let safari = SFSafariViewController(url: url)
+            present(safari, animated: true)
+        } else {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+    }
+
+    /// 正文里点到本论坛帖子地址：先确认，再直接用客户端打开该帖。
+    private func promptOpenForumThread(_ link: ForumThreadLink) {
+        let pageText = link.pid == nil && (link.page ?? 1) > 1 ? "（第 \(link.page ?? 1) 页）" : ""
+        let alert = UIAlertController(
+            title: "检测到帖子地址",
+            message: "是否进入帖子 #\(link.tid)\(pageText)？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "进入帖子", style: .default) { [weak self] _ in
+            self?.openForumThread(link)
+        })
+        present(alert, animated: true)
+    }
+
+    private func openForumThread(_ link: ForumThreadLink) {
+        // 链接指向当前正在看的帖子：直接定位到对应页/楼层，不再重复推一个详情页
+        if link.tid == thread.tid {
+            if let pid = link.pid {
+                pendingScrollPid = pid
+                pendingHighlightPid = pid
+                loadPage(1, mode: .replace, scrollToTop: false, useCache: false, targetPid: pid)
+            } else if let page = link.page, page != currentPage, page <= max(totalPages, 1) {
+                jumpToPage(page)
+            } else {
+                showToast("当前就是该帖子")
+            }
+            return
+        }
+        let targetThread = makeMinimalThread(tid: link.tid, title: "帖子 \(link.tid)")
+        let detailVC = ThreadDetailViewController(
+            thread: targetThread,
+            initialPage: link.page ?? 1,
+            targetPid: link.pid
+        )
+        navigationController?.pushViewController(detailVC, animated: true)
+    }
+
     func postCellDidTapReply(_ cell: PostCell, post: ForumPost) {
         guard LoginManager.shared.isLoggedIn else {
             showLoginAlert()
