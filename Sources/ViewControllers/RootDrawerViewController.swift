@@ -71,6 +71,16 @@ final class RootDrawerViewController: UIViewController, UIGestureRecognizerDeleg
             name: ForumSelectionManager.activeForumDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(pasteboardDidChange),
+            name: UIPasteboard.changedNotification,
+            object: nil
+        )
+    }
+
+    @objc private func pasteboardDidChange() {
+        checkClipboardForForumThreadLink()
     }
 
     deinit {
@@ -80,6 +90,79 @@ final class RootDrawerViewController: UIViewController, UIGestureRecognizerDeleg
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         contentContainer.layer.shadowPath = UIBezierPath(rect: contentContainer.bounds).cgPath
+    }
+
+    // MARK: - 剪贴板 / 论坛帖子链接
+
+    private static let clipboardChangeCountKey = "last_handled_clipboard_change_count"
+
+    /// 检查剪贴板里是否有新复制的 4D4Y / HiPDA 帖子地址；有则询问是否进入帖子。
+    /// 仅在 App 回到前台，或用户刚在 App 内复制了链接时调用。
+    func checkClipboardForForumThreadLink() {
+        let pasteboard = UIPasteboard.general
+        let changeCount = pasteboard.changeCount
+        let lastHandled = UserDefaults.standard.object(forKey: Self.clipboardChangeCountKey) as? Int
+        guard lastHandled != changeCount else { return }
+        UserDefaults.standard.set(changeCount, forKey: Self.clipboardChangeCountKey)
+        guard pasteboard.hasStrings,
+              let text = pasteboard.string,
+              let link = ForumLinkParser.forumThreadLink(in: text) else { return }
+
+        // 等菜单/前台切换动画收尾后再弹确认框
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.promptOpenForumThreadFromClipboard(link)
+        }
+    }
+
+    private func topPresenter() -> UIViewController {
+        var vc: UIViewController = self
+        while let presented = vc.presentedViewController, !presented.isBeingDismissed {
+            vc = presented
+        }
+        return vc
+    }
+
+    private func promptOpenForumThreadFromClipboard(_ link: ForumThreadLink) {
+        let presenter = topPresenter()
+        // 已经弹着系统提示时不要叠弹
+        if presenter is UIAlertController { return }
+        let pageText = link.pid == nil && (link.page ?? 1) > 1 ? "（第 \(link.page ?? 1) 页）" : ""
+        let alert = UIAlertController(
+            title: "检测到帖子地址",
+            message: "是否进入帖子 #\(link.tid)\(pageText)？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "进入帖子", style: .default) { [weak self] _ in
+            self?.openForumThreadFromAnywhere(link)
+        })
+        presenter.present(alert, animated: true)
+    }
+
+    private func openForumThreadFromAnywhere(_ link: ForumThreadLink) {
+        let push: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            self.setDrawerOpen(false, animated: false)
+            let nav: UINavigationController
+            if let current = self.currentChildNav {
+                nav = current
+            } else {
+                self.showPage(.home)
+                nav = self.navController(for: .home)
+            }
+            let targetThread = makeMinimalThread(tid: link.tid, title: "帖子 \(link.tid)")
+            let detailVC = ThreadDetailViewController(
+                thread: targetThread,
+                initialPage: link.page ?? 1,
+                targetPid: link.pid
+            )
+            nav.pushViewController(detailVC, animated: true)
+        }
+        if presentedViewController != nil {
+            dismiss(animated: false, completion: push)
+        } else {
+            push()
+        }
     }
 
     // MARK: - 页面导航栈（各入口只创建一次，切换保留各自页面栈）

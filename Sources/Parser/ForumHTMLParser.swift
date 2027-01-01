@@ -95,6 +95,49 @@ class ForumHTMLParser {
             threads.append(thread)
         }
 
+        // 兜底：Discuz 的「版块主题」分隔行之前都是置顶帖；有些站点/模板的置顶行 id 不是 stickthread_
+        // （例如被插件改写为 normalthread_），但仍位于分隔行之前，这里按顺序补标记。
+        if !threads.isEmpty {
+            var bodiesToScan: [Element] = []
+            if let tableBodies = try? doc.select("table.datatable > tbody, table[summary^='forum_'] > tbody") {
+                for body in tableBodies where !bodiesToScan.contains(where: { $0 === body }) {
+                    bodiesToScan.append(body)
+                }
+            }
+            if bodiesToScan.isEmpty, let allBodies = try? doc.select("tbody") {
+                bodiesToScan = Array(allBodies)
+            }
+            var stickyTidsBeforeSeparator = Set<Int>()
+            var tidsBeforeSeparator: [Int] = []
+            var separatorSeen = false
+            for body in bodiesToScan {
+                let hasThreadLink = (try? body.select("a[href*='viewthread.php?tid=']").first()) != nil
+                if hasThreadLink {
+                    if !separatorSeen,
+                       let link = try? body.select("a[href*='viewthread.php?tid=']").first(),
+                       let href = try? link.attr("href"),
+                       let tid = extractTidFromURL(href) {
+                        tidsBeforeSeparator.append(tid)
+                    }
+                    continue
+                }
+                if !separatorSeen {
+                    let text = ((try? body.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if text.contains("主题") && !text.isEmpty {
+                        stickyTidsBeforeSeparator.formUnion(tidsBeforeSeparator)
+                        separatorSeen = true
+                    }
+                }
+            }
+            if !stickyTidsBeforeSeparator.isEmpty {
+                for index in threads.indices where stickyTidsBeforeSeparator.contains(threads[index].tid) {
+                    if threads[index].isSticky != true {
+                        threads[index].isSticky = true
+                    }
+                }
+            }
+        }
+
         // Alternative: parse from table rows
         if threads.isEmpty {
             let allRows = try doc.select("tr")
@@ -147,10 +190,21 @@ class ForumHTMLParser {
             tid = Int(tidString)
         }
 
-        // 有些模板不把置顶帖放在 stickthread_ tbody 里，而是用 pin 图标标记
+        // 有些模板不把置顶帖放在 stickthread_ tbody 里，而是用图钉/置顶图标或 sticky 样式类标记
         if !isSticky,
-           (try? row.select("img[src*='pin_'], img[alt*='置顶']").first()) != nil {
+           (try? row.select("img[src*='pin_'], img[src*='pin.'], img[src*='stick'], img[src*='folder_stick'], img[alt*='置顶'], img[title*='置顶']").first()) != nil {
             isSticky = true
+        }
+        if !isSticky {
+            let rowClass = ((try? row.attr("class")) ?? "").lowercased()
+            var subjectClass = ""
+            if let thSubject = try? row.select("th.subject").first() {
+                subjectClass = ((try? thSubject.attr("class")) ?? "").lowercased()
+            }
+            let markers = ["stick", "sticky", "topthread", "top_thread", "pin_"]
+            if markers.contains(where: { rowClass.contains($0) || subjectClass.contains($0) }) {
+                isSticky = true
+            }
         }
 
         // If no tid from id, try to extract from thread link

@@ -702,7 +702,7 @@ extension ThreadDetailViewController: UITableViewDataSource, UITableViewDelegate
 extension ThreadDetailViewController: PostCellDelegate {
     func postCell(_ cell: PostCell, didTapLink url: URL) {
         if let link = ForumLinkParser.forumThreadLink(from: url) {
-            promptOpenForumThread(link)
+            openForumThread(link)
             return
         }
         let scheme = (url.scheme ?? "").lowercased()
@@ -714,19 +714,8 @@ extension ThreadDetailViewController: PostCellDelegate {
         }
     }
 
-    /// 正文里点到本论坛帖子地址：先确认，再直接用客户端打开该帖。
-    private func promptOpenForumThread(_ link: ForumThreadLink) {
-        let pageText = link.pid == nil && (link.page ?? 1) > 1 ? "（第 \(link.page ?? 1) 页）" : ""
-        let alert = UIAlertController(
-            title: "检测到帖子地址",
-            message: "是否进入帖子 #\(link.tid)\(pageText)？",
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "进入帖子", style: .default) { [weak self] _ in
-            self?.openForumThread(link)
-        })
-        present(alert, animated: true)
+    func postCellDidCopyLink(_ cell: PostCell) {
+        (view.window?.rootViewController as? RootDrawerViewController)?.checkClipboardForForumThreadLink()
     }
 
     private func openForumThread(_ link: ForumThreadLink) {

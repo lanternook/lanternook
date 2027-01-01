@@ -19,6 +19,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         AppearanceManager.shared.apply()
         ReplyNoticeCenter.shared.start()
+        // 从外部复制论坛帖子链接回到 App 时，检测剪贴板并提示进入帖子
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            (self?.window?.rootViewController as? RootDrawerViewController)?.checkClipboardForForumThreadLink()
+        }
     }
 
     func sceneWillResignActive(_ scene: UIScene) {

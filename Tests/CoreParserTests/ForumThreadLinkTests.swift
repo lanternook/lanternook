@@ -43,4 +43,24 @@ final class ForumThreadLinkTests: XCTestCase {
         XCTAssertNil(ForumLinkParser.forumThreadLink(from: "mailto:hi@4d4y.com"))
         XCTAssertNil(ForumLinkParser.forumThreadLink(from: "https://www.4d4y.com/forum/viewthread.php?tid=abc"))
     }
+
+    func testClipboardOrShareText_extractsFirstForumThreadLink() throws {
+        let text = "【不再羡慕安卓客户端】 https://www.4d4y.com/forum/viewthread.php?tid=3482882&extra=&page=2，快来看看"
+        XCTAssertEqual(
+            ForumLinkParser.forumThreadLink(in: text),
+            ForumThreadLink(tid: 3482882, page: 2, pid: nil)
+        )
+        let oldDomainText = "分享一个帖子 https://www.hi-pda.com/forum/viewthread.php?tid=1579403 来自4D4Y"
+        XCTAssertEqual(
+            ForumLinkParser.forumThreadLink(in: oldDomainText),
+            ForumThreadLink(tid: 1579403, page: nil, pid: nil)
+        )
+        let relativeText = "复制这条链接 viewthread.php?tid=88&page=2 打开"
+        XCTAssertEqual(
+            ForumLinkParser.forumThreadLink(in: relativeText),
+            ForumThreadLink(tid: 88, page: 2, pid: nil)
+        )
+        XCTAssertNil(ForumLinkParser.forumThreadLink(in: "随便一段没有链接的文字"))
+        XCTAssertNil(ForumLinkParser.forumThreadLink(in: "https://example.com/forum/viewthread.php?tid=1"))
+    }
 }

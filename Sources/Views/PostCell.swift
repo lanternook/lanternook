@@ -7,6 +7,7 @@ protocol PostCellDelegate: AnyObject {
     func postCellDidTapEdit(_ cell: PostCell, post: ForumPost)
     func postCellDidUpdateLayout(_ cell: PostCell)
     func postCell(_ cell: PostCell, didTapLink url: URL)
+    func postCellDidCopyLink(_ cell: PostCell)
 }
 
 /// 引用块：独立卡片 + 贯穿整个块高度的左侧竖线，和正文清晰隔离。
@@ -698,6 +699,7 @@ class PostCell: UITableViewCell {
 
     private func copyLinkFromMenu(_ url: URL) {
         UIPasteboard.general.string = url.absoluteString
+        delegate?.postCellDidCopyLink(self)
     }
 
     @objc private func replyTapped() {

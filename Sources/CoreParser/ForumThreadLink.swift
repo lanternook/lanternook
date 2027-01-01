@@ -32,6 +32,30 @@ enum ForumLinkParser {
         return forumThreadLink(from: url)
     }
 
+    /// 从任意文本（例如分享文案、剪贴板内容）里提取第一个本论坛帖子地址。
+    static func forumThreadLink(in text: String) -> ForumThreadLink? {
+        if let direct = forumThreadLink(from: text) {
+            return direct
+        }
+        let patterns = [
+            #"(?i)(?:https?:)?//(?:[a-z0-9-]+\.)*(?:4d4y\.com|hi-pda\.com)/forum/(?:viewthread|redirect)\.php[^\s<>"，。；、）】]*"#,
+            #"(?i)(?<![A-Za-z0-9_./-])(?:viewthread|redirect)\.php\?[^\s<>"，。；、）】]+"#
+        ]
+        let nsText = text as NSString
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+            for match in matches {
+                var candidate = nsText.substring(with: match.range)
+                candidate = candidate.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}>\"'，。；：！？）】》"))
+                if let link = forumThreadLink(from: candidate) {
+                    return link
+                }
+            }
+        }
+        return nil
+    }
+
     static func forumThreadLink(from url: URL) -> ForumThreadLink? {
         let scheme = (url.scheme ?? "").lowercased()
         guard scheme == "http" || scheme == "https" else { return nil }
